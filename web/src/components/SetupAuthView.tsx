@@ -35,11 +35,13 @@ export function SetupAuthView({ needsSetup, onAuthenticated }: SetupAuthViewProp
     <main className="auth-screen">
       <div className="auth-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
-          <img
-            src={document.documentElement.dataset.theme === 'dark' ? '/virtus-logo-white.webp' : '/virtus-logo.webp'}
-            alt="Virtus Technology Indonesia"
-            style={{ height: 34, width: 'auto', objectFit: 'contain' }}
-          />
+          <div className="header-logo-wrap">
+            <img
+              src="/virtus-logo.webp"
+              alt="Virtus Technology Indonesia"
+              className="auth-logo-img"
+            />
+          </div>
           <div className="header-divider" aria-hidden="true" />
           <div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>SE Hub</div>

@@ -267,7 +267,7 @@ export default function App() {
   if (auth.kind === 'loading') {
     return (
       <main className="auth-screen">
-        <p className="muted">Memuat Disti SE Hub...</p>
+        <p className="muted">Memuat Virtus SE Hub...</p>
       </main>
     );
   }
@@ -294,11 +294,13 @@ export default function App() {
     <div>
       <header className="top-header">
         <div className="header-brand">
-          <img
-            src={theme === 'dark' ? '/virtus-logo-white.webp' : '/virtus-logo.webp'}
-            alt="Virtus Technology Indonesia"
-            className="header-logo-img"
-          />
+          <div className="header-logo-wrap">
+            <img
+              src="/virtus-logo.webp"
+              alt="Virtus Technology Indonesia"
+              className="header-logo-img"
+            />
+          </div>
           <div className="header-divider hdr-hide-sm" aria-hidden="true" />
           <div className="truncate hdr-hide-sm">
             <div className="header-title">SE Hub</div>

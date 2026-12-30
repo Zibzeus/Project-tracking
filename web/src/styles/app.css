@@ -152,8 +152,28 @@ html[data-theme="dark"] .top-header {
   min-width: 0;
 }
 
+.header-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border-radius: 8px;
+}
+
+html[data-theme="dark"] .header-logo-wrap {
+  background: #ffffff;
+  padding: 4px 10px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
 .header-logo-img {
-  height: 30px;
+  height: 34px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+}
+
+.auth-logo-img {
+  height: 38px;
   width: auto;
   display: block;
   object-fit: contain;
@@ -163,20 +183,6 @@ html[data-theme="dark"] .top-header {
   width: 1px;
   height: 24px;
   background: var(--border);
-  flex: none;
-}
-
-.header-logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #000957, #025490);
-  color: #fff;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 12px;
-  letter-spacing: 0.02em;
   flex: none;
 }
 

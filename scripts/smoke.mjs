@@ -896,10 +896,24 @@ try {
   // Mock WAHA WhatsApp gateway E2E verification
   const httpMod = await import('node:http');
   const waReceived = [];
+  let waSessionState = 'FAILED';
+  let waRestartCalled = false;
   const waServer = httpMod.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
+      if (req.method === 'POST' && req.url.endsWith('/restart')) {
+        if (req.headers['x-api-key'] !== 'secret-waha-token-1234') {
+          res.writeHead(401);
+          res.end();
+          return;
+        }
+        waRestartCalled = true;
+        waSessionState = 'SCAN_QR_CODE';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ name: 'vti-session', status: 'STARTING' }));
+        return;
+      }
       if (req.method === 'GET' && req.url.startsWith('/api/sessions/')) {
         if (req.headers['x-api-key'] !== 'secret-waha-token-1234') {
           res.writeHead(401);
@@ -907,7 +921,7 @@ try {
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ name: 'vti-session', status: 'SCAN_QR_CODE', engine: { engine: 'GOWS' } }));
+        res.end(JSON.stringify({ name: 'vti-session', status: waSessionState, engine: { engine: 'GOWS' } }));
         return;
       }
       if (req.method === 'GET' && req.url.endsWith('/auth/qr')) {
@@ -959,8 +973,9 @@ try {
 
     const waStatusSe = await apiJson('/api/settings/waha-status', { method: 'GET', token: rinaToken });
     assert.equal(waStatusSe.status, 403, 'SE must not access waha-status');
-    const waStatusLeader = await apiJson('/api/settings/waha-status', { method: 'GET', token: leaderToken });
+    const waStatusLeader = await apiJson('/api/settings/waha-status?start=1', { method: 'GET', token: leaderToken });
     assert.equal(waStatusLeader.status, 200);
+    assert.equal(waRestartCalled, true, 'FAILED session must trigger POST /api/sessions/<name>/restart');
     assert.equal(waStatusLeader.data.status, 'SCAN_QR_CODE');
     assert.ok(waStatusLeader.data.qrDataUrl?.startsWith('data:image/png;base64,'));
 

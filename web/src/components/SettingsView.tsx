@@ -230,6 +230,8 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
         setNotice(`WAHA terhubung (${res.me?.pushName || res.me?.id || res.session}).`);
       } else if (res.status === 'SCAN_QR_CODE') {
         setNotice('Session WAHA siap. Silakan scan QR code di bawah menggunakan WhatsApp HP.');
+      } else if (res.status === 'FAILED') {
+        setError('Session WAHA gagal dimulai (biasanya karena QR kedaluwarsa). Coba klik Cek Status & QR WAHA sekali lagi atau periksa log container vti-waha.');
       } else {
         setNotice(`Status session WAHA: ${res.status}. Tunggu beberapa detik lalu cek ulang.`);
       }
@@ -443,7 +445,9 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
                             ? 'badge-ok'
                             : wahaStatus.status === 'SCAN_QR_CODE'
                               ? 'badge-warn'
-                              : 'badge-blue'
+                              : wahaStatus.status === 'FAILED'
+                                ? 'badge-danger'
+                                : 'badge-blue'
                         }`}
                       >
                         {wahaStatus.status}

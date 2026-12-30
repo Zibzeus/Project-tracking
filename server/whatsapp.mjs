@@ -256,27 +256,49 @@ export async function getWahaStatus(settings, { autoStart = false } = {}) {
     signal: AbortSignal.timeout(10000),
   });
 
-  if (autoStart && (res.status === 404 || res.status === 200)) {
-    let curStatus = null;
-    if (res.ok) {
-      const cur = await res.json().catch(() => ({}));
-      curStatus = cur?.status || null;
-      if (curStatus === 'WORKING' || curStatus === 'SCAN_QR_CODE' || curStatus === 'STARTING') {
-        return await buildWahaStatusPayload(base, encSession, headers, session, cur);
-      }
-    }
-    if (res.status === 404 || curStatus === 'STOPPED' || curStatus === 'FAILED') {
-      await fetch(`${base}/api/sessions/start`, {
+  let data = res.ok ? await res.json().catch(() => ({})) : null;
+  let curStatus = data?.status || null;
+  let triggered = false;
+
+  if (autoStart) {
+    if (res.status === 404) {
+      await fetch(`${base}/api/sessions`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: session }),
+        body: JSON.stringify({ name: session, start: true }),
         signal: AbortSignal.timeout(12000),
       }).catch(() => null);
-      await new Promise((r) => setTimeout(r, 1200));
+      triggered = true;
+    } else if (curStatus === 'FAILED') {
+      await fetch(`${base}/api/sessions/${encSession}/restart`, {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(12000),
+      }).catch(() => null);
+      triggered = true;
+    } else if (curStatus === 'STOPPED') {
+      await fetch(`${base}/api/sessions/${encSession}/start`, {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(12000),
+      }).catch(() => null);
+      triggered = true;
+    }
+  }
+
+  if (triggered || curStatus === 'STARTING') {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 800));
       res = await fetch(`${base}/api/sessions/${encSession}`, {
         headers,
         signal: AbortSignal.timeout(10000),
       });
+      if (!res.ok) continue;
+      data = await res.json().catch(() => ({}));
+      curStatus = data?.status || null;
+      if (curStatus === 'SCAN_QR_CODE' || curStatus === 'WORKING' || curStatus === 'FAILED') {
+        break;
+      }
     }
   }
 
@@ -286,28 +308,30 @@ export async function getWahaStatus(settings, { autoStart = false } = {}) {
   if (!res.ok) {
     throw new Error(`WAHA HTTP ${res.status}`);
   }
-  const data = await res.json().catch(() => ({}));
-  return await buildWahaStatusPayload(base, encSession, headers, session, data);
+  return await buildWahaStatusPayload(base, encSession, headers, session, data || {});
 }
 
 async function buildWahaStatusPayload(base, encSession, headers, session, data) {
   const status = String(data?.status || 'UNKNOWN');
   let qrDataUrl = null;
   if (status === 'SCAN_QR_CODE') {
-    const qrRes = await fetch(`${base}/api/${encSession}/auth/qr`, {
-      headers: { ...headers, Accept: 'image/png' },
-      signal: AbortSignal.timeout(10000),
-    }).catch(() => null);
-    if (qrRes && qrRes.ok) {
-      const ct = (qrRes.headers.get('content-type') || '').toLowerCase();
-      if (ct.startsWith('image/')) {
-        const buf = Buffer.from(await qrRes.arrayBuffer());
-        qrDataUrl = `data:${ct.split(';')[0]};base64,${buf.toString('base64')}`;
-      } else {
-        const json = await qrRes.json().catch(() => null);
-        if (json?.data && typeof json.data === 'string') {
-          const mime = json.mimetype || 'image/png';
-          qrDataUrl = json.data.startsWith('data:') ? json.data : `data:${mime};base64,${json.data}`;
+    for (let attempt = 0; attempt < 2 && !qrDataUrl; attempt += 1) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+      const qrRes = await fetch(`${base}/api/${encSession}/auth/qr`, {
+        headers: { ...headers, Accept: 'image/png' },
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => null);
+      if (qrRes && qrRes.ok) {
+        const ct = (qrRes.headers.get('content-type') || '').toLowerCase();
+        if (ct.startsWith('image/')) {
+          const buf = Buffer.from(await qrRes.arrayBuffer());
+          qrDataUrl = `data:${ct.split(';')[0]};base64,${buf.toString('base64')}`;
+        } else {
+          const json = await qrRes.json().catch(() => null);
+          if (json?.data && typeof json.data === 'string') {
+            const mime = json.mimetype || 'image/png';
+            qrDataUrl = json.data.startsWith('data:') ? json.data : `data:${mime};base64,${json.data}`;
+          }
         }
       }
     }

@@ -316,3 +316,21 @@ export function IconSync({ size = 16 }: IconProps) {
     </svg>
   );
 }
+
+export function IconHistory({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+export function IconArrowLeft({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M19 12H5M12 19l-7-7 7-7" />
+    </svg>
+  );
+}

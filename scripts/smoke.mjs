@@ -767,6 +767,79 @@ try {
   assert.equal(imported.status, 200);
   pass('Biweekly Sync Hub meeting & Monday AI import verified');
 
+  // Project Success Criteria, Custom Stage chronological feed & Cross-Module Audit Log
+  const projCritAdd = await apiJson(`/api/projects/${projectId}/criteria`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { title: 'Validasi deteksi lateral movement', status: 'in_progress' },
+  });
+  assert.equal(projCritAdd.status, 201);
+  assert.ok(projCritAdd.data.criteria.length >= 1);
+  const cid = projCritAdd.data.criteria[0].id;
+
+  const projCritPass = await apiJson(`/api/projects/${projectId}/criteria/${cid}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { status: 'passed' },
+  });
+  assert.equal(projCritPass.status, 200);
+  assert.equal(projCritPass.data.criteria[0].status, 'passed');
+  assert.equal(projCritPass.data.criteria[0].updatedByName, 'Fajar Leader');
+
+  const customFeed = await apiJson(`/api/projects/${projectId}/updates`, {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      customStage: 'Year End Monitoring',
+      note: 'Monitoring Natal\nCek trafik VPN malam',
+      nextAction: 'Wrap up laporan minggu depan',
+      isBlocker: false,
+      progress: 80,
+    },
+  });
+  assert.equal(customFeed.status, 201);
+  assert.equal(customFeed.data.project.customStage, 'Year End Monitoring');
+  assert.equal(customFeed.data.updates[0].stageLabel, 'Year End Monitoring');
+  assert.equal(customFeed.data.updates[0].nextActionSnapshot, 'Wrap up laporan minggu depan');
+  assert.ok(customFeed.data.project.updatedByName);
+  assert.ok(Array.isArray(customFeed.data.auditLogs) && customFeed.data.auditLogs.length >= 3);
+
+  const entityAudit = await apiJson(`/api/audit?entityType=project&entityId=${projectId}`, { token: rinaToken });
+  assert.equal(entityAudit.status, 200);
+  assert.ok(entityAudit.data.logs.some((l) => l.action === 'logged' && l.actorName));
+
+  const globalAuditBlocked = await apiJson('/api/audit', { token: rinaToken });
+  assert.equal(globalAuditBlocked.status, 403);
+
+  const globalAuditOk = await apiJson('/api/audit?limit=50', { token: leaderToken });
+  assert.equal(globalAuditOk.status, 200);
+  assert.ok(globalAuditOk.data.total >= 5);
+  assert.ok(globalAuditOk.data.logs.some((l) => l.entityType === 'project'));
+  assert.ok(globalAuditOk.data.logs.some((l) => l.entityType === 'pov'));
+  assert.ok(globalAuditOk.data.logs.some((l) => l.entityType === 'module'));
+
+  const povCustom = await apiJson('/api/povs', {
+    method: 'POST',
+    token: leaderToken,
+    body: { customerName: 'PT Audit Test', projectId, customStage: 'Special Workshop' },
+  });
+  assert.equal(povCustom.status, 201);
+  const povLogRes = await apiJson(`/api/povs/${povCustom.data.pov.id}/log`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { customStage: 'Year End Monitoring', note: 'Assist monitoring liburan', nextAction: 'Follow up hasil' },
+  });
+  assert.equal(povLogRes.status, 200);
+  assert.equal(povLogRes.data.pov.logs[0].stageLabel, 'Year End Monitoring');
+  assert.equal(povLogRes.data.pov.logs[0].authorName, 'Rina Presales');
+
+  const projCritDel = await apiJson(`/api/projects/${projectId}/criteria/${cid}`, {
+    method: 'DELETE',
+    token: leaderToken,
+  });
+  assert.equal(projCritDel.status, 200);
+  pass('Project criteria, custom stage feed, PoV logs & cross-module Audit Log RBAC verified');
+
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {
   await stopServer(serverProc);

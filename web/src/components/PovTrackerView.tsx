@@ -4,6 +4,7 @@ import {
   CRITERIA_STATUS_LABELS,
   type CriteriaStatus,
   type DemoUnit,
+  formatDateTimeWib,
   formatShortDate,
   isAdmin,
   maskCustomerName,
@@ -19,6 +20,7 @@ import {
 } from '../types';
 import { IconPlus, IconTrash } from './Icons';
 import { ModalDialog } from './ModalDialog';
+import { renderFeedText } from './ProjectWorkspaceView';
 
 interface PovTrackerViewProps {
   user: User;
@@ -64,6 +66,8 @@ export function PovTrackerView({
   const [selected, setSelected] = useState<PovItem | null>(null);
   const [detailTab, setDetailTab] = useState<'execution' | 'architecture'>('execution');
   const [newCriterion, setNewCriterion] = useState('');
+  const [execStageSel, setExecStageSel] = useState('pre_pov');
+  const [execCustomStage, setExecCustomStage] = useState('');
   const [execNote, setExecNote] = useState('');
   const [execNextAction, setExecNextAction] = useState('');
   const [archNotes, setArchNotes] = useState('');
@@ -158,10 +162,16 @@ export function PovTrackerView({
     if (!activePov) return;
     setBusy(true);
     try {
-      const res = await api.logPovUpdate(activePov.id, { note: execNote, nextAction: execNextAction });
+      const isCustom = execStageSel === '__custom__';
+      const res = await api.logPovUpdate(activePov.id, {
+        note: execNote,
+        nextAction: execNextAction,
+        stage: isCustom ? activePov.stage : execStageSel,
+        customStage: isCustom ? execCustomStage.trim() : '',
+      });
       setExecNote('');
       setExecNextAction('');
-      setNotice(res.syncedToProject ? 'Update PoV tersimpan & disinkronkan ke timeline Opportunity.' : 'Update PoV tersimpan.');
+      setNotice(res.syncedToProject ? 'Update PoV tersimpan & disinkronkan ke timeline Project.' : 'Update PoV tersimpan.');
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menyimpan update PoV.');
@@ -236,7 +246,7 @@ export function PovTrackerView({
               {filtered.map((pv) => (
                 <tr key={pv.id}>
                   <th scope="row">
-                    <button type="button" style={{ background: 'none', border: 'none', padding: 0, textAlign: 'start', fontWeight: 650 }} onClick={() => { setSelected(pv); setArchNotes(pv.architectureNotes); setDetailTab('execution'); }}>
+                    <button type="button" style={{ background: 'none', border: 'none', padding: 0, textAlign: 'start', fontWeight: 650 }} onClick={() => { setSelected(pv); setArchNotes(pv.architectureNotes); setExecStageSel(pv.customStage ? '__custom__' : pv.stage); setExecCustomStage(pv.customStage || ''); setDetailTab('execution'); }}>
                       {maskCustomerName(pv.customerName, privacyMask)}
                     </button>
                     <div className="muted" style={{ fontSize: 11.5, fontWeight: 400 }}>
@@ -278,7 +288,7 @@ export function PovTrackerView({
               <div key={st.key} className="board-col">
                 <div className="board-col-head"><span>{st.label}</span><span className="badge badge-neutral">{col.length}</span></div>
                 {col.map((pv) => (
-                  <button key={pv.id} type="button" className="board-card" onClick={() => { setSelected(pv); setArchNotes(pv.architectureNotes); setDetailTab('execution'); }}>
+                  <button key={pv.id} type="button" className="board-card" onClick={() => { setSelected(pv); setArchNotes(pv.architectureNotes); setExecStageSel(pv.customStage ? '__custom__' : pv.stage); setExecCustomStage(pv.customStage || ''); setDetailTab('execution'); }}>
                     <strong>{maskCustomerName(pv.customerName, privacyMask)}</strong>
                     <div className="muted" style={{ fontSize: 11.5 }}>{pv.productName || '—'} · {pv.mainPicName || '—'}</div>
                     <div className="chip-list">
@@ -358,7 +368,7 @@ export function PovTrackerView({
         {activePov ? (
           <div className="dialog-body form-stack">
             <div className="chip-list">
-              <span className="badge badge-accent">{POV_STAGE_LABELS[activePov.stage] || activePov.stage}</span>
+              <span className="badge badge-accent">{activePov.customStage || POV_STAGE_LABELS[activePov.stage] || activePov.stage}</span>
               <span className="badge badge-neutral">Lead: {activePov.leadBy}</span>
               {activePov.demoUnitName ? <span className="badge badge-blue">Unit: {activePov.demoUnitName}</span> : null}
               {renderExpiryBadge(activePov.daysToExpiry, activePov.licenseExpiry)}
@@ -368,6 +378,10 @@ export function PovTrackerView({
                 </button>
               ) : null}
             </div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Dibuat oleh: {activePov.createdByName || '—'} · Terakhir diubah oleh: {activePov.updatedByName || activePov.createdByName || '—'}
+              {activePov.updatedAt ? ` · ${formatDateTimeWib(activePov.updatedAt)}` : ''}
+            </div>
 
             <div className="tablist" role="tablist">
               <button type="button" role="tab" className="tab-btn" aria-selected={detailTab === 'execution'} onClick={() => setDetailTab('execution')}>Execution &amp; Success Criteria</button>
@@ -375,11 +389,13 @@ export function PovTrackerView({
             </div>
 
             {detailTab === 'execution' ? (
-              <div className="form-stack">
-                <div className="card" style={{ padding: 12 }}>
+              <div className="execution-split">
+                <div className="card" style={{ padding: 12, alignSelf: 'start' }}>
                   <strong>Success Criteria ({activePov.criteriaSummary.passed}/{activePov.criteriaSummary.total} Passed)</strong>
                   <div className="list-stack" style={{ marginTop: 8 }}>
-                    {activePov.criteria.map((c) => (
+                    {activePov.criteria.length === 0 ? (
+                      <div className="empty-state" style={{ padding: '18px 10px' }}>Belum ada kriteria sukses.</div>
+                    ) : activePov.criteria.map((c) => (
                       <div key={c.id} className="list-row" style={{ padding: '7px 10px' }}>
                         <span style={{ flex: 1 }}>{c.title}</span>
                         <select
@@ -405,12 +421,53 @@ export function PovTrackerView({
                   </form>
                 </div>
 
-                <form className="card form-stack" style={{ padding: 12 }} onSubmit={handleLogSubmit}>
-                  <strong>Posting Update PoV {activePov.projectCode ? `(auto-sync ke ${activePov.projectCode})` : ''}</strong>
-                  <textarea className="textarea" required value={execNote} onChange={(e) => setExecNote(e.target.value)} placeholder="Progress validasi, hasil workshop W1/W2, kendala..." />
-                  <input className="input" value={execNextAction} onChange={(e) => setExecNextAction(e.target.value)} placeholder="Next action terbaru (opsional)" />
-                  <div><button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Simpan &amp; Sinkron</button></div>
-                </form>
+                <div>
+                  <form className="card form-stack" style={{ padding: 12, marginBottom: 14 }} onSubmit={handleLogSubmit}>
+                    <strong>Chronological feed {activePov.projectCode ? `(sync ke ${activePov.projectCode})` : ''}</strong>
+                    <label className="field">
+                      <span className="field-label">Stage</span>
+                      <select className="select" value={execStageSel} onChange={(e) => setExecStageSel(e.target.value)}>
+                        {POV_STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                        <option value="__custom__">+ Custom stage...</option>
+                      </select>
+                    </label>
+                    {execStageSel === '__custom__' ? (
+                      <label className="field">
+                        <span className="field-label">Custom stage</span>
+                        <input className="input" value={execCustomStage} onChange={(e) => setExecCustomStage(e.target.value)} placeholder="Contoh: Year End Monitoring" />
+                      </label>
+                    ) : null}
+                    <textarea className="textarea" rows={3} value={execNote} onChange={(e) => setExecNote(e.target.value)} placeholder="Satu item per baris untuk bullet list..." />
+                    <textarea className="textarea" rows={2} value={execNextAction} onChange={(e) => setExecNextAction(e.target.value)} placeholder="Next action (opsional, satu item per baris)..." />
+                    <div><button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Post update</button></div>
+                  </form>
+
+                  <div className="feed-rail">
+                    {(activePov.logs || []).length === 0 ? (
+                      <div className="empty-state" style={{ padding: '16px 10px' }}>Belum ada log feed pada PoV ini.</div>
+                    ) : (activePov.logs || []).map((lg, idx) => (
+                      <div key={lg.id} className="feed-entry">
+                        <span className={`feed-dot${idx === 0 ? ' feed-dot-primary' : ''}`} aria-hidden="true" />
+                        <div className="card" style={{ padding: '10px 12px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6, fontSize: 11.5 }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                              <span className="muted num">{formatDateTimeWib(lg.createdAt)}</span>
+                              <span className="badge badge-neutral">{lg.authorName}</span>
+                            </div>
+                            <span className="badge badge-accent">{lg.stageLabel}</span>
+                          </div>
+                          {renderFeedText(lg.note)}
+                          {lg.nextAction ? (
+                            <div className="feed-next-action">
+                              <span className="muted" style={{ fontSize: 11, fontWeight: 600 }}>Next action:</span>
+                              {renderFeedText(lg.nextAction)}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="form-stack">

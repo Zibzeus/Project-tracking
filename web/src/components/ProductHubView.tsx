@@ -218,6 +218,11 @@ export function ProductHubView({
                   <div className="card-meta">
                     {product.vendor || 'Tanpa Vendor'} · {product.category} · {product.presalesCount} Pre · {product.postsalesCount} Post
                   </div>
+                  {(product.createdByName || product.updatedByName) ? (
+                    <div className="meta-stamp">
+                      Dibuat: {product.createdByName || 'System'} · Diubah: {product.updatedByName || product.createdByName || 'System'}
+                    </div>
+                  ) : null}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span className={riskBadgeClass(product.coverageRisk)}>

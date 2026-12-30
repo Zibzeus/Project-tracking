@@ -1,3 +1,4 @@
+import { recordAudit } from './audit.mjs';
 import { isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { config } from './config.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson, validateExternalUrl } from './utils.mjs';
@@ -14,9 +15,10 @@ function todayDateKey() {
 function listMeetings(db) {
   const today = todayDateKey();
   const meetings = db.prepare(`
-    SELECT m.*, u.name AS creator_name
+    SELECT m.*, u.name AS creator_name, uu.name AS updater_name
     FROM sync_meetings m
     LEFT JOIN users u ON u.id = m.created_by
+    LEFT JOIN users uu ON uu.id = m.updated_by
     ORDER BY m.meeting_date DESC, m.created_at DESC
   `).all();
 
@@ -57,6 +59,7 @@ function listMeetings(db) {
       summary: m.summary || '',
       createdBy: m.created_by,
       creatorName: m.creator_name || '',
+      updatedByName: m.updater_name || m.creator_name || '',
       createdAt: m.created_at,
       items: mItems,
       openCount: mItems.filter((i) => !i.isDone).length,
@@ -83,9 +86,10 @@ export async function handleSyncHubRoutes(db, req, res, pathname) {
     const id = newId();
     const now = nowIso();
     db.prepare(`
-      INSERT INTO sync_meetings (id, title, meeting_date, deck_url, summary, created_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, title.slice(0, 160), meetingDate, deckUrl, String(body.summary || '').trim(), user.id, now, now);
+      INSERT INTO sync_meetings (id, title, meeting_date, deck_url, summary, created_by, updated_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title.slice(0, 160), meetingDate, deckUrl, String(body.summary || '').trim(), user.id, user.id, now, now);
+    recordAudit(db, { entityType: 'sync_meeting', entityId: id, entityLabel: title.slice(0, 160), action: 'created', user, summary: `Rapat dibuat (${meetingDate}).`, now });
     sendJson(res, 201, { meeting: listMeetings(db).find((m) => m.id === id) });
     return true;
   }
@@ -183,6 +187,7 @@ export async function handleSyncHubRoutes(db, req, res, pathname) {
     if (!existing) throw new HttpError(404, 'Rapat tidak ditemukan.');
     if (req.method === 'DELETE') {
       if (!isLeaderOrAdmin(user) && existing.created_by !== user.id) throw new HttpError(403, 'Akses ditolak.');
+      recordAudit(db, { entityType: 'sync_meeting', entityId: meetingId, entityLabel: existing.title, action: 'deleted', user, summary: 'Rapat dihapus.' });
       db.prepare('DELETE FROM sync_meetings WHERE id = ?').run(meetingId);
       sendJson(res, 200, { ok: true });
       return true;

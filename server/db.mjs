@@ -327,11 +327,51 @@ CREATE TABLE IF NOT EXISTS product_modules (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  entity_label TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  actor_name TEXT NOT NULL DEFAULT '',
+  changes_json TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_criteria (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','passed','failed','blocked')),
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pov_logs (
+  id TEXT PRIMARY KEY,
+  pov_id TEXT NOT NULL REFERENCES povs(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  stage_label TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL,
+  next_action TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
 CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_product_modules_product ON product_modules(product_id, sort_order, name);
+CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs(entity_type, entity_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_project_criteria_project ON project_criteria(project_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pov_logs_pov ON pov_logs(pov_id, created_at DESC);
 `;
 
 const DEFAULT_SETTINGS = [
@@ -369,6 +409,22 @@ function runMigrations(db) {
   ensureColumn(db, 'projects', 'no_current_activity', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'projects', 'last_activity_at', 'TEXT');
   ensureColumn(db, 'projects', 'handed_over_at', 'TEXT');
+  ensureColumn(db, 'projects', 'custom_stage', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'projects', 'updated_by', 'TEXT');
+  ensureColumn(db, 'project_updates', 'stage_label', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'project_updates', 'next_action_snapshot', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'povs', 'custom_stage', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'povs', 'updated_by', 'TEXT');
+  ensureColumn(db, 'demo_units', 'created_by', 'TEXT');
+  ensureColumn(db, 'demo_units', 'updated_by', 'TEXT');
+  ensureColumn(db, 'products', 'created_by', 'TEXT');
+  ensureColumn(db, 'products', 'updated_by', 'TEXT');
+  ensureColumn(db, 'product_modules', 'created_by', 'TEXT');
+  ensureColumn(db, 'product_modules', 'updated_by', 'TEXT');
+  ensureColumn(db, 'sizing_quotes', 'updated_by', 'TEXT');
+  ensureColumn(db, 'team_requests', 'updated_by', 'TEXT');
+  ensureColumn(db, 'showcase_items', 'updated_by', 'TEXT');
+  ensureColumn(db, 'sync_meetings', 'updated_by', 'TEXT');
 
   const usersDdl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql || '';
   if (!usersDdl.includes("'administrator'")) {

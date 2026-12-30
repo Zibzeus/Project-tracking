@@ -156,6 +156,11 @@ export function DemoUnitsView({ user, users, products, data, privacyMask, onRefr
                 <th scope="row">
                   <div>{u.name} {u.productName ? <span className="badge badge-blue">{u.productName}</span> : null}</div>
                   <div className="mono muted" style={{ fontSize: 11.5, fontWeight: 400 }}>{u.serialNumber} {u.model ? `· ${u.model}` : ''}</div>
+                  {(u.createdByName || u.updatedByName) ? (
+                    <div className="meta-stamp" style={{ fontWeight: 400 }}>
+                      Dibuat: {u.createdByName || '—'} · Diubah: {u.updatedByName || u.createdByName || '—'}
+                    </div>
+                  ) : null}
                 </th>
                 <td data-label="Owner">{u.owner}</td>
                 <td data-label="Status">

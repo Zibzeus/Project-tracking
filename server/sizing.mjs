@@ -1,3 +1,4 @@
+import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
@@ -39,6 +40,7 @@ function formatQuoteRow(r) {
     notes: r.notes || '',
     createdBy: r.created_by,
     creatorName: r.creator_name || '',
+    updatedByName: r.updater_name || r.creator_name || '',
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -47,11 +49,12 @@ function formatQuoteRow(r) {
 function getQuoteById(db, id) {
   const row = db.prepare(`
     SELECT q.*, p.code AS project_code, p.title AS project_title, p.client_name,
-           pr.name AS product_name, u.name AS creator_name
+           pr.name AS product_name, u.name AS creator_name, uu.name AS updater_name
     FROM sizing_quotes q
     LEFT JOIN projects p ON p.id = q.project_id
     LEFT JOIN products pr ON pr.id = q.product_id
     LEFT JOIN users u ON u.id = q.created_by
+    LEFT JOIN users uu ON uu.id = q.updated_by
     WHERE q.id = ?
   `).get(id);
   return row ? formatQuoteRow(row) : null;
@@ -68,9 +71,12 @@ function parseDepIds(raw) {
 
 function listHydratedModules(db) {
   const rows = db.prepare(`
-    SELECT m.*, p.name AS product_name, p.vendor AS product_vendor
+    SELECT m.*, p.name AS product_name, p.vendor AS product_vendor,
+           uc.name AS created_by_name, uu.name AS updated_by_name
     FROM product_modules m
     LEFT JOIN products p ON p.id = m.product_id
+    LEFT JOIN users uc ON uc.id = m.created_by
+    LEFT JOIN users uu ON uu.id = m.updated_by
     ORDER BY COALESCE(p.name, m.vendor) ASC, m.sort_order ASC, m.name ASC
   `).all();
 
@@ -113,6 +119,8 @@ function listHydratedModules(db) {
       defaultTerm: r.default_term || '12 bulan',
       defaultNotes: r.default_notes || '',
       sortOrder: Number(r.sort_order) || 0,
+      createdByName: r.created_by_name || '',
+      updatedByName: r.updated_by_name || r.created_by_name || '',
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -168,13 +176,14 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
     db.prepare(`
       INSERT INTO product_modules (
         id, product_id, vendor, code, name, category, description,
-        dependencies_json, default_qty, default_term, default_notes, sort_order, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        dependencies_json, default_qty, default_term, default_notes, sort_order, created_by, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, productRow?.id || null, vendor, code, name, category, description,
-      JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, now, now
+      JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, user.id, user.id, now, now
     );
 
+    recordAudit(db, { entityType: 'module', entityId: id, entityLabel: `${code} · ${name}`, action: 'created', user, summary: `Module baru ditambahkan (${vendor || category}).`, now });
     const created = listHydratedModules(db).find((m) => m.id === id);
     sendJson(res, 201, { module: created });
     return true;
@@ -222,12 +231,30 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
       db.prepare(`
         UPDATE product_modules
         SET product_id = ?, vendor = ?, code = ?, name = ?, category = ?, description = ?,
-            dependencies_json = ?, default_qty = ?, default_term = ?, default_notes = ?, sort_order = ?, updated_at = ?
+            dependencies_json = ?, default_qty = ?, default_term = ?, default_notes = ?, sort_order = ?, updated_by = ?, updated_at = ?
         WHERE id = ?
       `).run(
         nextProductId, vendor, code, name, category, description,
-        JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, now, modId
+        JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, user.id, now, modId
       );
+
+      recordAudit(db, {
+        entityType: 'module',
+        entityId: modId,
+        entityLabel: `${code} · ${name}`,
+        action: 'updated',
+        user,
+        changes: diffFields(existing, { code, name, vendor, category, description, default_qty: defaultQty, default_term: defaultTerm }, [
+          { key: 'code', label: 'Kode Module' },
+          { key: 'name', label: 'Nama Module' },
+          { key: 'vendor', label: 'Vendor' },
+          { key: 'category', label: 'Kategori' },
+          { key: 'description', label: 'Deskripsi' },
+          { key: 'default_qty', label: 'Default Qty' },
+          { key: 'default_term', label: 'Default Durasi' },
+        ]),
+        now,
+      });
 
       const updated = listHydratedModules(db).find((m) => m.id === modId);
       sendJson(res, 200, { module: updated });
@@ -238,6 +265,7 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
       requireLeaderOrAdmin(user);
       const now = nowIso();
       runInTransaction(db, () => {
+        recordAudit(db, { entityType: 'module', entityId: modId, entityLabel: `${existing.code} · ${existing.name}`, action: 'deleted', user, summary: 'Module dihapus dari katalog.', now });
         db.prepare('DELETE FROM product_modules WHERE id = ?').run(modId);
         const others = db.prepare('SELECT id, dependencies_json FROM product_modules').all();
         const upd = db.prepare('UPDATE product_modules SET dependencies_json = ?, updated_at = ? WHERE id = ?');
@@ -259,21 +287,23 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
     const rows = projectId
       ? db.prepare(`
           SELECT q.*, p.code AS project_code, p.title AS project_title, p.client_name,
-                 pr.name AS product_name, u.name AS creator_name
+                 pr.name AS product_name, u.name AS creator_name, uu.name AS updater_name
           FROM sizing_quotes q
           LEFT JOIN projects p ON p.id = q.project_id
           LEFT JOIN products pr ON pr.id = q.product_id
           LEFT JOIN users u ON u.id = q.created_by
+          LEFT JOIN users uu ON uu.id = q.updated_by
           WHERE q.project_id = ?
           ORDER BY q.is_primary DESC, q.version_num DESC, q.created_at DESC
         `).all(projectId)
       : db.prepare(`
           SELECT q.*, p.code AS project_code, p.title AS project_title, p.client_name,
-                 pr.name AS product_name, u.name AS creator_name
+                 pr.name AS product_name, u.name AS creator_name, uu.name AS updater_name
           FROM sizing_quotes q
           LEFT JOIN projects p ON p.id = q.project_id
           LEFT JOIN products pr ON pr.id = q.product_id
           LEFT JOIN users u ON u.id = q.created_by
+          LEFT JOIN users uu ON uu.id = q.updated_by
           ORDER BY q.updated_at DESC
         `).all();
     sendJson(res, 200, { quotes: rows.map(formatQuoteRow) });
@@ -309,13 +339,14 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
       db.prepare(`
         INSERT INTO sizing_quotes (
           id, code, project_id, product_id, title, quote_type, version_num, is_primary,
-          bom_items_json, vm_specs_json, notes, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          bom_items_json, vm_specs_json, notes, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, code, projectId, productId, title.slice(0, 160), quoteType, versionNum,
         isPrimary ? 1 : 0, JSON.stringify(bomItems), JSON.stringify(vmSpecs),
-        String(body.notes || '').trim().slice(0, 2000), user.id, now, now
+        String(body.notes || '').trim().slice(0, 2000), user.id, user.id, now, now
       );
+      recordAudit(db, { entityType: 'sizing_quote', entityId: id, entityLabel: `${code} · ${title}`, action: 'created', user, summary: `Quote v${versionNum} dibuat (${bomItems.length} module).`, now });
     });
     sendJson(res, 201, { quote: getQuoteById(db, id) });
     return true;
@@ -345,7 +376,7 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
         db.prepare(`
           UPDATE sizing_quotes
           SET title = ?, project_id = ?, product_id = ?, quote_type = ?, is_primary = ?,
-              bom_items_json = ?, vm_specs_json = ?, notes = ?, updated_at = ?
+              bom_items_json = ?, vm_specs_json = ?, notes = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(
           body.title !== undefined ? String(body.title).trim().slice(0, 160) : existing.title,
@@ -356,9 +387,11 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
           body.bomItems !== undefined ? JSON.stringify(Array.isArray(body.bomItems) ? body.bomItems : []) : existing.bom_items_json,
           body.vmSpecs !== undefined ? JSON.stringify(body.vmSpecs || {}) : existing.vm_specs_json,
           body.notes !== undefined ? String(body.notes).trim().slice(0, 2000) : existing.notes,
+          user.id,
           now,
           quoteId
         );
+        recordAudit(db, { entityType: 'sizing_quote', entityId: quoteId, entityLabel: `${existing.code} · ${body.title || existing.title}`, action: 'updated', user, summary: 'Quote BOM / Sizing diperbarui.', now });
       });
       sendJson(res, 200, { quote: getQuoteById(db, quoteId) });
       return true;
@@ -368,6 +401,7 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
       if (!isAdmin(user) && !isLeaderOrAdmin(user) && existing.created_by !== user.id) {
         throw new HttpError(403, 'Tidak diizinkan menghapus quote ini.');
       }
+      recordAudit(db, { entityType: 'sizing_quote', entityId: quoteId, entityLabel: `${existing.code} · ${existing.title}`, action: 'deleted', user, summary: 'Quote BOM / Sizing dihapus.' });
       db.prepare('DELETE FROM sizing_quotes WHERE id = ?').run(quoteId);
       sendJson(res, 200, { ok: true });
       return true;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { handleAiAndSettingsRoutes } from './ai.mjs';
+import { handleAuditRoutes } from './audit.mjs';
 import { handleAuthRoutes, handleTeamRoutes } from './auth.mjs';
 import { config } from './config.mjs';
 import { closeDb, getDb } from './db.mjs';
@@ -110,6 +111,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/')) {
       const handled =
         (await handleAuthRoutes(db, req, res, pathname)) ||
+        (await handleAuditRoutes(db, req, res, pathname, searchParams)) ||
         (await handleTeamRoutes(db, req, res, pathname)) ||
         (await handleProductRoutes(db, req, res, pathname)) ||
         (await handleRequestRoutes(db, req, res, pathname)) ||

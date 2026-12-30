@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { recordAudit } from './audit.mjs';
 import { isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { config } from './config.mjs';
 import { getDiskStats, HttpError, newId, nowIso, readJsonBody, sanitizeFilename, sendJson, validateExternalUrl } from './utils.mjs';
@@ -76,9 +77,10 @@ export async function handleShowcaseRoutes(db, req, res, pathname, searchParams)
     const id = newId();
     const now = nowIso();
     db.prepare(`
-      INSERT INTO showcase_items (id, title, description, kind, product_id, tags, external_url, uploaded_by, created_at, updated_at)
-      VALUES (?, ?, ?, 'link', ?, ?, ?, ?, ?, ?)
-    `).run(id, title.slice(0, 160), String(body.description || '').trim(), productId, String(body.tags || '').trim(), safeUrl, user.id, now, now);
+      INSERT INTO showcase_items (id, title, description, kind, product_id, tags, external_url, uploaded_by, updated_by, created_at, updated_at)
+      VALUES (?, ?, ?, 'link', ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title.slice(0, 160), String(body.description || '').trim(), productId, String(body.tags || '').trim(), safeUrl, user.id, user.id, now, now);
+    recordAudit(db, { entityType: 'showcase', entityId: id, entityLabel: title.slice(0, 160), action: 'created', user, summary: 'Link materi showcase ditambahkan.', now });
     sendJson(res, 201, { item: getShowcaseById(db, id) });
     return true;
   }
@@ -178,9 +180,10 @@ export async function handleShowcaseRoutes(db, req, res, pathname, searchParams)
       const now = nowIso();
       db.prepare(`
         INSERT INTO showcase_items (
-          id, title, description, kind, product_id, tags, original_name, stored_name, mime_type, size_bytes, uploaded_by, created_at, updated_at
-        ) VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(itemId, session.title, session.description, session.product_id, session.tags, session.original_name, storedName, session.mime_type, sizeBytes, user.id, now, now);
+          id, title, description, kind, product_id, tags, original_name, stored_name, mime_type, size_bytes, uploaded_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(itemId, session.title, session.description, session.product_id, session.tags, session.original_name, storedName, session.mime_type, sizeBytes, user.id, user.id, now, now);
+      recordAudit(db, { entityType: 'showcase', entityId: itemId, entityLabel: session.title, action: 'created', user, summary: `File showcase diunggah: ${session.original_name}.`, now });
       db.prepare('DELETE FROM showcase_upload_sessions WHERE id = ?').run(uploadId);
       fs.rmSync(session.temp_path, { recursive: true, force: true });
       sendJson(res, 201, { item: getShowcaseById(db, itemId) });
@@ -220,6 +223,7 @@ export async function handleShowcaseRoutes(db, req, res, pathname, searchParams)
     if (!isLeaderOrAdmin(user) && item.uploaded_by !== user.id) {
       throw new HttpError(403, 'Tidak diizinkan menghapus materi ini.');
     }
+    recordAudit(db, { entityType: 'showcase', entityId: id, entityLabel: item.title, action: 'deleted', user, summary: 'Materi showcase dihapus.' });
     db.prepare('DELETE FROM showcase_items WHERE id = ?').run(id);
     if (item.kind === 'file' && item.stored_name) {
       fs.rmSync(path.join(showcaseDir(), path.basename(item.stored_name)), { force: true });

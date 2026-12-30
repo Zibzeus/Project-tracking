@@ -1,3 +1,4 @@
+import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 
@@ -58,6 +59,7 @@ function formatRequestRow(row) {
     productName: row.product_name || null,
     requesterId: row.requester_id,
     requesterName: row.requester_name || '',
+    updatedByName: row.updater_name || row.requester_name || '',
     assignedTo: row.assigned_to || null,
     assignedToName: row.assigned_to_name || null,
     leaderResponse: row.leader_response || '',
@@ -72,12 +74,14 @@ function fetchRequestById(db, requestId) {
     SELECT tr.*,
            req.name AS requester_name,
            asg.name AS assigned_to_name,
+           uu.name AS updater_name,
            p.code AS project_code,
            p.title AS project_title,
            pr.name AS product_name
     FROM team_requests tr
     JOIN users req ON req.id = tr.requester_id
     LEFT JOIN users asg ON asg.id = tr.assigned_to
+    LEFT JOIN users uu ON uu.id = tr.updated_by
     LEFT JOIN projects p ON p.id = tr.project_id
     LEFT JOIN products pr ON pr.id = tr.product_id
     WHERE tr.id = ?
@@ -116,12 +120,14 @@ export async function handleRequestRoutes(db, req, res, pathname) {
       SELECT tr.*,
              req.name AS requester_name,
              asg.name AS assigned_to_name,
+             uu.name AS updater_name,
              p.code AS project_code,
              p.title AS project_title,
              pr.name AS product_name
       FROM team_requests tr
       JOIN users req ON req.id = tr.requester_id
       LEFT JOIN users asg ON asg.id = tr.assigned_to
+      LEFT JOIN users uu ON uu.id = tr.updated_by
       LEFT JOIN projects p ON p.id = tr.project_id
       LEFT JOIN products pr ON pr.id = tr.product_id
       ORDER BY (tr.status IN ('open','in_progress','delegated')) DESC,
@@ -182,10 +188,11 @@ export async function handleRequestRoutes(db, req, res, pathname) {
     db.prepare(`
       INSERT INTO team_requests (
         id, code, title, description, category, urgency, impact, status,
-        project_id, product_id, requester_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)
-    `).run(id, code, title, description, category, urgency, impact, projectId, productId, user.id, now, now);
+        project_id, product_id, requester_id, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
+    `).run(id, code, title, description, category, urgency, impact, projectId, productId, user.id, user.id, now, now);
 
+    recordAudit(db, { entityType: 'request', entityId: id, entityLabel: `${code} · ${title}`, action: 'created', user, summary: `Request diajukan (${computeQuadrant(urgency, impact)}).`, now });
     sendJson(res, 201, { request: fetchRequestById(db, id) });
     return true;
   }
@@ -262,13 +269,30 @@ export async function handleRequestRoutes(db, req, res, pathname) {
         throw new HttpError(403, 'Hanya Leader Team / Administrator yang dapat mengubah status triage.');
       }
 
+      const now = nowIso();
       db.prepare(`
         UPDATE team_requests
         SET title = ?, description = ?, category = ?, urgency = ?, impact = ?,
             status = ?, assigned_to = ?, leader_response = ?, project_id = ?, product_id = ?,
-            due_date = ?, updated_at = ?
+            due_date = ?, updated_by = ?, updated_at = ?
         WHERE id = ?
-      `).run(title, description, category, urgency, impact, nextStatus, nextAssignedTo, nextResponse, nextProjectId, nextProductId, dueDate, nowIso(), requestId);
+      `).run(title, description, category, urgency, impact, nextStatus, nextAssignedTo, nextResponse, nextProjectId, nextProductId, dueDate, user.id, now, requestId);
+
+      recordAudit(db, {
+        entityType: 'request',
+        entityId: requestId,
+        entityLabel: `${existing.code} · ${title}`,
+        action: 'updated',
+        user,
+        changes: diffFields(existing, { title, urgency, impact, status: nextStatus, leader_response: nextResponse }, [
+          { key: 'title', label: 'Judul' },
+          { key: 'urgency', label: 'Urgency' },
+          { key: 'impact', label: 'Impact' },
+          { key: 'status', label: 'Status' },
+          { key: 'leader_response', label: 'Respon Leader' },
+        ]),
+        now,
+      });
 
       sendJson(res, 200, { request: fetchRequestById(db, requestId) });
       return true;
@@ -278,6 +302,7 @@ export async function handleRequestRoutes(db, req, res, pathname) {
       if (!isAdmin(user) && !(isOwner && existing.status === 'open')) {
         throw new HttpError(403, 'Tidak memiliki izin menghapus request ini.');
       }
+      recordAudit(db, { entityType: 'request', entityId: requestId, entityLabel: `${existing.code} · ${existing.title}`, action: 'deleted', user, summary: 'Request dihapus.' });
       db.prepare('DELETE FROM team_requests WHERE id = ?').run(requestId);
       sendJson(res, 200, { ok: true });
       return true;

@@ -1,3 +1,4 @@
+import { diffFields, listEntityAudit, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
@@ -10,6 +11,37 @@ export const PROJECT_PHASES = ['presales', 'handover', 'postsales', 'support'];
 export const PROJECT_STATUSES = ['planned', 'in_progress', 'blocked', 'on_hold', 'done', 'cancelled'];
 export const PROJECT_PRIORITIES = ['low', 'medium', 'high', 'critical'];
 export const ASSIGNMENT_ROLES = ['pic', 'sub_pic'];
+const CRITERIA_STATUSES = ['in_progress', 'passed', 'failed', 'blocked'];
+
+const STAGE_LABEL_MAP = {
+  discovery: 'Discovery',
+  demo_sizing: 'Demo / Sizing',
+  pov_proposal: 'PoV / Proposal',
+  rfp_negotiation: 'RFP / Negosiasi',
+  won_handover: 'Won (Siap Handover)',
+  lost_dropped: 'Lost / Dropped',
+  kickoff_handover: 'Kickoff / Handover',
+  staging_transit: 'Staging / Transit',
+  implementation: 'Implementation',
+  uat_bast: 'UAT / BAST',
+  support_done: 'Support / Done',
+};
+
+const PROJECT_AUDIT_FIELDS = [
+  { key: 'title', label: 'Judul' },
+  { key: 'client_name', label: 'Customer' },
+  { key: 'partner_name', label: 'Partner' },
+  { key: 'track', label: 'Track' },
+  { key: 'stage', label: 'Stage', format: (v) => STAGE_LABEL_MAP[v] || v },
+  { key: 'custom_stage', label: 'Custom Stage' },
+  { key: 'status', label: 'Status' },
+  { key: 'priority', label: 'Prioritas' },
+  { key: 'progress', label: 'Progress', format: (v) => `${v}%` },
+  { key: 'next_action', label: 'Next Action' },
+  { key: 'challenges', label: 'Challenges' },
+  { key: 'no_current_activity', label: 'No Activity', format: (v) => (v ? 'Ya' : 'Tidak') },
+  { key: 'target_date', label: 'Target Date' },
+];
 
 function validStagesForTrack(track) {
   return track === 'postsales' ? POSTSALES_STAGES : PRESALES_STAGES;
@@ -108,6 +140,30 @@ function hydrateProjects(db, rows, currentUserId) {
     )
   `).all(...ids);
 
+  const povRows = db.prepare(`
+    SELECT pv.id, pv.project_id, pv.code, pv.stage, pv.custom_stage, pv.status, pv.license_expiry,
+           du.name AS demo_unit_name
+    FROM povs pv
+    LEFT JOIN demo_units du ON du.id = pv.demo_unit_id
+    WHERE pv.project_id IN (${placeholders})
+    ORDER BY pv.status = 'active' DESC, pv.updated_at DESC
+  `).all(...ids);
+
+  const povMap = new Map();
+  for (const pv of povRows) {
+    if (!povMap.has(pv.project_id)) {
+      povMap.set(pv.project_id, {
+        id: pv.id,
+        code: pv.code,
+        stage: pv.stage,
+        customStage: pv.custom_stage || '',
+        status: pv.status,
+        licenseExpiry: pv.license_expiry || null,
+        demoUnitName: pv.demo_unit_name || null,
+      });
+    }
+  }
+
   const memberMap = new Map();
   for (const m of memberRows) {
     if (!memberMap.has(m.project_id)) memberMap.set(m.project_id, []);
@@ -157,6 +213,7 @@ function hydrateProjects(db, rows, currentUserId) {
       description: row.description,
       track,
       stage,
+      customStage: row.custom_stage || '',
       phase: row.phase,
       status: row.status,
       priority: row.priority,
@@ -171,6 +228,8 @@ function hydrateProjects(db, rows, currentUserId) {
       targetDate: row.target_date,
       createdBy: row.created_by,
       createdByName: row.creator_name || '',
+      updatedBy: row.updated_by || null,
+      updatedByName: row.updater_name || row.creator_name || '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       members,
@@ -179,15 +238,17 @@ function hydrateProjects(db, rows, currentUserId) {
       documentCount: docs.count,
       documentBytes: docs.totalBytes,
       latestUpdate: updateMap.get(row.id) || null,
+      linkedPov: povMap.get(row.id) || null,
     };
   });
 }
 
 function getProjectDetail(db, projectId, currentUserId) {
   const row = db.prepare(`
-    SELECT p.*, u.name AS creator_name
+    SELECT p.*, u.name AS creator_name, uu.name AS updater_name
     FROM projects p
     LEFT JOIN users u ON u.id = p.created_by
+    LEFT JOIN users uu ON uu.id = p.updated_by
     WHERE p.id = ?
   `).get(projectId);
   if (!row) return null;
@@ -210,8 +271,31 @@ function getProjectDetail(db, projectId, currentUserId) {
     phaseSnapshot: u.phase_snapshot,
     statusSnapshot: u.status_snapshot,
     progressSnapshot: Number(u.progress_snapshot),
+    stageLabel: u.stage_label || '',
+    nextActionSnapshot: u.next_action_snapshot || '',
     createdAt: u.created_at,
   }));
+
+  const criteria = db.prepare(`
+    SELECT pc.*, uc.name AS created_by_name, uu.name AS updated_by_name
+    FROM project_criteria pc
+    LEFT JOIN users uc ON uc.id = pc.created_by
+    LEFT JOIN users uu ON uu.id = pc.updated_by
+    WHERE pc.project_id = ?
+    ORDER BY pc.created_at ASC
+  `).all(projectId).map((c) => ({
+    id: c.id,
+    projectId: c.project_id,
+    title: c.title,
+    status: c.status,
+    notes: c.notes || '',
+    createdByName: c.created_by_name || '',
+    updatedByName: c.updated_by_name || c.created_by_name || '',
+    createdAt: c.created_at,
+    updatedAt: c.updated_at,
+  }));
+
+  const auditLogs = listEntityAudit(db, 'project', projectId, 80);
 
   const documents = db.prepare(`
     SELECT pd.*, u.name AS uploader_name
@@ -232,7 +316,7 @@ function getProjectDetail(db, projectId, currentUserId) {
     createdAt: d.created_at,
   }));
 
-  return { project, updates, documents };
+  return { project, updates, documents, criteria, auditLogs };
 }
 
 function validateEnum(value, allowed, label) {
@@ -307,9 +391,10 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
 
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = db.prepare(`
-      SELECT p.*, u.name AS creator_name
+      SELECT p.*, u.name AS creator_name, uu.name AS updater_name
       FROM projects p
       LEFT JOIN users u ON u.id = p.created_by
+      LEFT JOIN users uu ON uu.id = p.updated_by
       ${where}
       ORDER BY p.updated_at DESC
     `).all(...params);
@@ -364,18 +449,19 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const id = newId();
     const now = nowIso();
 
+    const customStage = String(body.customStage || '').trim().slice(0, 80);
     const code = runInTransaction(db, () => {
       const nextCode = generateProjectCode(db);
       db.prepare(`
         INSERT INTO projects (
-          id, code, title, client_name, partner_name, description, track, stage, phase,
+          id, code, title, client_name, partner_name, description, track, stage, custom_stage, phase,
           status, priority, progress, next_action, challenges, no_current_activity,
-          last_activity_at, start_date, target_date, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          last_activity_at, start_date, target_date, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        id, nextCode, title, clientName, partnerName, description, track, stage, phase,
+        id, nextCode, title, clientName, partnerName, description, track, stage, customStage, phase,
         status, priority, progress, nextAction, challenges, noCurrentActivity ? 1 : 0,
-        now, startDate, targetDate, user.id, now, now
+        now, startDate, targetDate, user.id, user.id, now, now
       );
 
       if (productIds.length) {
@@ -400,11 +486,23 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         insertMember.run(id, user.id, 'pic', user.id, now);
       }
 
+      const stageLabel = customStage || STAGE_LABEL_MAP[stage] || stage;
       db.prepare(`
         INSERT INTO project_updates (
-          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
-      `).run(newId(), id, user.id, `Project dibuat di ${track === 'postsales' ? 'Post-Sales' : 'Presales'} (${stage}).`, phase, status, progress, now);
+          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+          stage_label, next_action_snapshot, created_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+      `).run(newId(), id, user.id, `Project dibuat di ${track === 'postsales' ? 'Post-Sales' : 'Presales'} (${stageLabel}).`, phase, status, progress, stageLabel, nextAction, now);
+
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: id,
+        entityLabel: `${nextCode} · ${clientName}`,
+        action: 'created',
+        user,
+        summary: `Project baru dibuat di ${track === 'postsales' ? 'Post-Sales' : 'Presales'} (${stageLabel}).`,
+        now,
+      });
 
       return nextCode;
     });
@@ -432,11 +530,11 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     runInTransaction(db, () => {
       db.prepare(`
         UPDATE projects
-        SET track = 'postsales', stage = 'kickoff_handover', phase = 'handover',
+        SET track = 'postsales', stage = 'kickoff_handover', custom_stage = '', phase = 'handover',
             status = 'in_progress', no_current_activity = 0, handed_over_at = ?,
-            last_activity_at = ?, updated_at = ?
+            last_activity_at = ?, updated_by = ?, updated_at = ?
         WHERE id = ?
-      `).run(now, now, now, projectId);
+      `).run(now, now, user.id, now, projectId);
 
       const upsertMember = db.prepare(`
         INSERT INTO project_members (project_id, user_id, assignment_role, added_by, created_at)
@@ -453,9 +551,21 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
 
       db.prepare(`
         INSERT INTO project_updates (
-          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-        ) VALUES (?, ?, ?, ?, 0, 'handover', 'in_progress', ?, ?)
+          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+          stage_label, next_action_snapshot, created_at
+        ) VALUES (?, ?, ?, ?, 0, 'handover', 'in_progress', ?, 'Kickoff / Handover', '', ?)
       `).run(newId(), projectId, user.id, `[HANDOVER → POST-SALES] ${note}`, existing.progress, now);
+
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'handover',
+        user,
+        changes: diffFields(existing, { ...existing, track: 'postsales', stage: 'kickoff_handover', status: 'in_progress' }, PROJECT_AUDIT_FIELDS),
+        summary: note,
+        now,
+      });
     });
 
     sendJson(res, 200, getProjectDetail(db, projectId, user.id));
@@ -476,12 +586,14 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const note = String(body.note || '').trim().slice(0, 500);
     const now = nowIso();
     runInTransaction(db, () => {
-      db.prepare('UPDATE projects SET last_activity_at = ?, updated_at = ? WHERE id = ?').run(now, now, projectId);
+      db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
       if (note || !body.silent) {
+        const stageLabel = existing.custom_stage || STAGE_LABEL_MAP[existing.stage] || existing.stage;
         db.prepare(`
           INSERT INTO project_updates (
-            id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-          ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+            id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+            stage_label, next_action_snapshot, created_at
+          ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?)
         `).run(
           newId(),
           projectId,
@@ -490,9 +602,19 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
           existing.phase,
           existing.status,
           existing.progress,
+          stageLabel,
           now
         );
       }
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'touched',
+        user,
+        summary: note || 'Pre-sync check: tidak ada perubahan.',
+        now,
+      });
     });
 
     sendJson(res, 200, getProjectDetail(db, projectId, user.id));
@@ -538,6 +660,9 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       const stage = body.stage !== undefined
         ? validateEnum(body.stage, validStagesForTrack(track), 'Stage')
         : (track !== existing.track ? defaultStageForTrack(track) : existing.stage);
+      const customStage = body.customStage !== undefined
+        ? String(body.customStage || '').trim().slice(0, 80)
+        : (body.stage !== undefined ? '' : (existing.custom_stage || ''));
       const phase = body.phase !== undefined
         ? validateEnum(body.phase, PROJECT_PHASES, 'Fase')
         : syncPhaseFromTrackStage(track, stage);
@@ -551,18 +676,35 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         throw new HttpError(400, 'Format tanggal harus YYYY-MM-DD.');
       }
 
+      const afterRow = {
+        title,
+        client_name: clientName,
+        partner_name: partnerName,
+        track,
+        stage,
+        custom_stage: customStage,
+        status,
+        priority,
+        progress,
+        next_action: nextAction,
+        challenges,
+        no_current_activity: noCurrentActivity,
+        target_date: targetDate,
+      };
+      const fieldChanges = diffFields(existing, afterRow, PROJECT_AUDIT_FIELDS);
+
       const now = nowIso();
       runInTransaction(db, () => {
         db.prepare(`
           UPDATE projects
-          SET title = ?, client_name = ?, partner_name = ?, description = ?, track = ?, stage = ?, phase = ?,
+          SET title = ?, client_name = ?, partner_name = ?, description = ?, track = ?, stage = ?, custom_stage = ?, phase = ?,
               status = ?, priority = ?, progress = ?, next_action = ?, challenges = ?,
-              no_current_activity = ?, last_activity_at = ?, start_date = ?, target_date = ?, updated_at = ?
+              no_current_activity = ?, last_activity_at = ?, start_date = ?, target_date = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(
-          title, clientName, partnerName, description, track, stage, phase,
+          title, clientName, partnerName, description, track, stage, customStage, phase,
           status, priority, progress, nextAction, challenges,
-          noCurrentActivity, now, startDate, targetDate, now, projectId
+          noCurrentActivity, now, startDate, targetDate, user.id, now, projectId
         );
 
         if (Array.isArray(body.productIds)) {
@@ -570,14 +712,17 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         }
 
         const changes = [];
-        if (stage !== existing.stage) changes.push(`stage ${existing.stage} → ${stage}`);
+        if (stage !== existing.stage) changes.push(`stage ${STAGE_LABEL_MAP[existing.stage] || existing.stage} → ${STAGE_LABEL_MAP[stage] || stage}`);
+        if (customStage !== (existing.custom_stage || '') && customStage) changes.push(`custom stage → ${customStage}`);
         if (status !== existing.status) changes.push(`status ${existing.status} → ${status}`);
         if (progress !== existing.progress) changes.push(`progress ${existing.progress}% → ${progress}%`);
         if (changes.length) {
+          const stageLabel = customStage || STAGE_LABEL_MAP[stage] || stage;
           db.prepare(`
             INSERT INTO project_updates (
-              id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+              stage_label, next_action_snapshot, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             newId(),
             projectId,
@@ -587,8 +732,23 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
             phase,
             status,
             progress,
+            stageLabel,
+            nextAction !== existing.next_action ? nextAction : '',
             now
           );
+        }
+
+        if (fieldChanges.length > 0 || Array.isArray(body.productIds)) {
+          recordAudit(db, {
+            entityType: 'project',
+            entityId: projectId,
+            entityLabel: `${existing.code} · ${clientName}`,
+            action: 'updated',
+            user,
+            changes: fieldChanges,
+            summary: Array.isArray(body.productIds) && fieldChanges.length === 0 ? 'Daftar produk project diperbarui.' : '',
+            now,
+          });
         }
       });
 
@@ -600,6 +760,14 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       if (!isAdmin(user)) {
         throw new HttpError(403, 'Hanya Administrator yang boleh menghapus project.');
       }
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'deleted',
+        user,
+        summary: `Project "${existing.title}" dihapus beserta dokumennya.`,
+      });
       db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
       removeProjectFiles(projectId);
       sendJson(res, 200, { ok: true });
@@ -627,21 +795,33 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(project_id, user_id) DO UPDATE SET assignment_role = excluded.assignment_role, added_by = excluded.added_by
       `).run(projectId, targetUserId, assignmentRole, user.id, now);
-      db.prepare('UPDATE projects SET last_activity_at = ?, updated_at = ? WHERE id = ?').run(now, now, projectId);
+      db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
+      const roleText = assignmentRole === 'pic' ? 'PIC' : 'Sub-PIC';
       db.prepare(`
         INSERT INTO project_updates (
-          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+          stage_label, next_action_snapshot, created_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?)
       `).run(
         newId(),
         projectId,
         user.id,
-        `${targetUser.name} ditetapkan sebagai ${assignmentRole === 'pic' ? 'PIC' : 'Sub-PIC'}.`,
+        `${targetUser.name} ditetapkan sebagai ${roleText}.`,
         existing.phase,
         existing.status,
         existing.progress,
+        existing.custom_stage || STAGE_LABEL_MAP[existing.stage] || existing.stage,
         now
       );
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'member_added',
+        user,
+        summary: `${targetUser.name} ditetapkan sebagai ${roleText}.`,
+        now,
+      });
     });
 
     sendJson(res, 200, getProjectDetail(db, projectId, user.id));
@@ -661,11 +841,117 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     if (!allowed) {
       throw new HttpError(403, 'Tidak memiliki izin menghapus anggota dari project ini.');
     }
+    const targetName = db.prepare('SELECT name FROM users WHERE id = ?').get(targetUserId)?.name || targetUserId;
     const now = nowIso();
-    db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
-    db.prepare('UPDATE projects SET last_activity_at = ?, updated_at = ? WHERE id = ?').run(now, now, projectId);
+    runInTransaction(db, () => {
+      db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
+      db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'member_removed',
+        user,
+        summary: `${targetName} dilepas dari tim project.`,
+        now,
+      });
+    });
     sendJson(res, 200, getProjectDetail(db, projectId, user.id));
     return true;
+  }
+
+  const critAddMatch = pathname.match(/^\/api\/projects\/([^/]+)\/criteria$/);
+  if (req.method === 'POST' && critAddMatch) {
+    const { user } = requireAuth(db, req);
+    const projectId = decodeURIComponent(critAddMatch[1]);
+    const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+    if (!existing) throw new HttpError(404, 'Project tidak ditemukan.');
+    if (!canEditProject(db, existing, user)) throw new HttpError(403, 'Tidak memiliki izin menambah kriteria di project ini.');
+    const body = await readJsonBody(req);
+    const title = String(body.title || '').trim().slice(0, 200);
+    if (title.length < 2) throw new HttpError(400, 'Judul use case / kriteria wajib diisi.');
+    const status = CRITERIA_STATUSES.includes(body.status) ? body.status : 'in_progress';
+    const notes = String(body.notes || '').trim().slice(0, 1000);
+    const now = nowIso();
+    runInTransaction(db, () => {
+      db.prepare(`
+        INSERT INTO project_criteria (id, project_id, title, status, notes, created_by, updated_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(newId(), projectId, title, status, notes, user.id, user.id, now, now);
+      db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, projectId);
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'criteria_updated',
+        user,
+        summary: `Menambah success criteria: "${title}".`,
+        now,
+      });
+    });
+    sendJson(res, 201, getProjectDetail(db, projectId, user.id));
+    return true;
+  }
+
+  const critModMatch = pathname.match(/^\/api\/projects\/([^/]+)\/criteria\/([^/]+)$/);
+  if (critModMatch) {
+    const { user } = requireAuth(db, req);
+    const projectId = decodeURIComponent(critModMatch[1]);
+    const cid = decodeURIComponent(critModMatch[2]);
+    const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+    if (!existing) throw new HttpError(404, 'Project tidak ditemukan.');
+    if (!canEditProject(db, existing, user)) throw new HttpError(403, 'Tidak memiliki izin mengubah kriteria di project ini.');
+    const crit = db.prepare('SELECT * FROM project_criteria WHERE id = ? AND project_id = ?').get(cid, projectId);
+    if (!crit) throw new HttpError(404, 'Kriteria tidak ditemukan.');
+    const now = nowIso();
+
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 200) : crit.title;
+      const nextStatus = body.status !== undefined && CRITERIA_STATUSES.includes(body.status) ? body.status : crit.status;
+      const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : crit.notes;
+      runInTransaction(db, () => {
+        db.prepare(`
+          UPDATE project_criteria SET title = ?, status = ?, notes = ?, updated_by = ?, updated_at = ?
+          WHERE id = ?
+        `).run(nextTitle, nextStatus, nextNotes, user.id, now, cid);
+        db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, projectId);
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${existing.client_name}`,
+          action: 'criteria_updated',
+          user,
+          changes: diffFields(crit, { title: nextTitle, status: nextStatus, notes: nextNotes }, [
+            { key: 'title', label: 'Kriteria' },
+            { key: 'status', label: 'Status Kriteria' },
+            { key: 'notes', label: 'Catatan Kriteria' },
+          ]),
+          summary: `Memperbarui kriteria: "${nextTitle}".`,
+          now,
+        });
+      });
+      sendJson(res, 200, getProjectDetail(db, projectId, user.id));
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      runInTransaction(db, () => {
+        db.prepare('DELETE FROM project_criteria WHERE id = ?').run(cid);
+        db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, projectId);
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${existing.client_name}`,
+          action: 'criteria_updated',
+          user,
+          summary: `Menghapus success criteria: "${crit.title}".`,
+          now,
+        });
+      });
+      sendJson(res, 200, getProjectDetail(db, projectId, user.id));
+      return true;
+    }
   }
 
   const updatesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/updates$/);
@@ -679,13 +965,24 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     }
 
     const body = await readJsonBody(req);
-    const note = String(body.note || '').trim();
-    if (note.length < 2 || note.length > 4000) {
-      throw new HttpError(400, 'Catatan update wajib 2–4000 karakter.');
-    }
-    const isBlocker = Boolean(body.isBlocker);
-    const nextAction = body.nextAction !== undefined ? String(body.nextAction).trim().slice(0, 500) : (existing.next_action || '');
+    const rawNote = String(body.note || '').trim().slice(0, 4000);
+    const hasCustomStageInput = body.customStage !== undefined;
+    const incomingCustomStage = hasCustomStageInput ? String(body.customStage || '').trim().slice(0, 80) : '';
+    const nextActionProvided = body.nextAction !== undefined;
+    const incomingNextAction = nextActionProvided ? String(body.nextAction || '').trim().slice(0, 1000) : '';
     const nextStage = body.stage ? validateEnum(body.stage, validStagesForTrack(existing.track), 'Stage') : existing.stage;
+    const nextCustomStage = incomingCustomStage
+      ? incomingCustomStage
+      : (hasCustomStageInput || body.stage ? '' : (existing.custom_stage || ''));
+    const stageChanged = nextStage !== existing.stage || nextCustomStage !== (existing.custom_stage || '');
+
+    if (rawNote.length < 2 && incomingNextAction.length < 2 && !stageChanged) {
+      throw new HttpError(400, 'Isi catatan update, next action, atau ubah stage terlebih dahulu.');
+    }
+    const stageLabel = nextCustomStage || STAGE_LABEL_MAP[nextStage] || nextStage;
+    const note = rawNote || (incomingNextAction ? `Update next action pada stage ${stageLabel}.` : `Stage diperbarui ke ${stageLabel}.`);
+    const isBlocker = Boolean(body.isBlocker);
+    const nextAction = nextActionProvided ? (incomingNextAction || existing.next_action || '') : (existing.next_action || '');
     const nextPhase = body.phase ? validateEnum(body.phase, PROJECT_PHASES, 'Fase') : syncPhaseFromTrackStage(existing.track, nextStage);
     const nextStatus = body.status
       ? validateEnum(body.status, PROJECT_STATUSES, 'Status')
@@ -695,14 +992,35 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
 
     runInTransaction(db, () => {
       db.prepare(`
-        UPDATE projects SET stage = ?, phase = ?, status = ?, progress = ?, next_action = ?, last_activity_at = ?, updated_at = ?
+        UPDATE projects SET stage = ?, custom_stage = ?, phase = ?, status = ?, progress = ?, next_action = ?, last_activity_at = ?, updated_by = ?, updated_at = ?
         WHERE id = ?
-      `).run(nextStage, nextPhase, nextStatus, nextProgress, nextAction, now, now, projectId);
+      `).run(nextStage, nextCustomStage, nextPhase, nextStatus, nextProgress, nextAction, now, user.id, now, projectId);
       db.prepare(`
         INSERT INTO project_updates (
-          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(newId(), projectId, user.id, note, isBlocker ? 1 : 0, nextPhase, nextStatus, nextProgress, now);
+          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+          stage_label, next_action_snapshot, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        newId(), projectId, user.id, note, isBlocker ? 1 : 0, nextPhase, nextStatus, nextProgress,
+        stageLabel, incomingNextAction, now
+      );
+      recordAudit(db, {
+        entityType: 'project',
+        entityId: projectId,
+        entityLabel: `${existing.code} · ${existing.client_name}`,
+        action: 'logged',
+        user,
+        changes: diffFields(existing, {
+          ...existing,
+          stage: nextStage,
+          custom_stage: nextCustomStage,
+          status: nextStatus,
+          progress: nextProgress,
+          next_action: nextAction,
+        }, PROJECT_AUDIT_FIELDS),
+        summary: note.slice(0, 220),
+        now,
+      });
     });
 
     sendJson(res, 201, getProjectDetail(db, projectId, user.id));

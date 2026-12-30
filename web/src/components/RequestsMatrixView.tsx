@@ -333,6 +333,7 @@ export function RequestsMatrixView({
                     <div className="muted" style={{ fontSize: 11.5, fontWeight: 400 }}>
                       <span className="mono">{item.code}</span>
                       {item.productName ? ` · ${item.productName}` : ''}
+                      {item.updatedByName ? ` · diubah ${item.updatedByName}` : ''}
                     </div>
                   </th>
                   <td data-label="Kuadran">

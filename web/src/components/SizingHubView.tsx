@@ -2,6 +2,7 @@ import { type FormEvent, useMemo, useState } from 'react';
 import { api } from '../api';
 import {
   type BomModuleItem,
+  formatDateTimeWib,
   isLeaderOrAdmin,
   type ProductItem,
   type ProductModule,
@@ -498,6 +499,9 @@ export function SizingHubView({
                         Default: Qty {selectedModule.defaultQty} · {selectedModule.defaultTerm}
                         {selectedModule.defaultNotes ? ` · ${selectedModule.defaultNotes}` : ''}
                       </div>
+                      <div className="meta-stamp" style={{ marginTop: 2 }}>
+                        Dibuat: {selectedModule.createdByName || 'System'} · Diubah: {selectedModule.updatedByName || selectedModule.createdByName || 'System'} · {formatDateTimeWib(selectedModule.updatedAt)}
+                      </div>
                     </div>
                     <button type="button" className="btn btn-sm" onClick={() => setSelectedModuleId(null)}>Tutup</button>
                   </div>
@@ -741,7 +745,7 @@ export function SizingHubView({
                 </div>
                 <div className="muted" style={{ fontSize: 12 }}>
                   {q.productName || 'Multi-produk'} · {q.bomItems.length} module
-                  {q.projectCode ? ` · ${q.projectCode}` : ' · Standalone'} · oleh {q.creatorName}
+                  {q.projectCode ? ` · ${q.projectCode}` : ' · Standalone'} · dibuat {q.creatorName || '—'} · diubah {q.updatedByName || q.creatorName || '—'}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

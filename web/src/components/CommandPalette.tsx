@@ -22,6 +22,7 @@ export type NavPageKey =
   | 'products'
   | 'requests'
   | 'team'
+  | 'audit'
   | 'settings';
 
 interface CommandPaletteProps {
@@ -50,6 +51,7 @@ const PAGES: Array<{ key: NavPageKey; label: string; desc: string }> = [
   { key: 'products', label: 'Product Hub', desc: 'Master produk (CrowdStrike/ExtraHop), SE & project' },
   { key: 'requests', label: 'Request & Matrix', desc: 'Request member ke Leader Team & Matrix Prioritas 2×2' },
   { key: 'team', label: 'Tim IT', desc: 'Daftar member, dual-role, kapasitas & spesialisasi produk' },
+  { key: 'audit', label: 'Audit Log', desc: 'Riwayat perubahan semua modul (dibuat/diubah siapa)' },
   { key: 'settings', label: 'Pengaturan', desc: 'Profil, disk lokal, Cloudflare Workers AI & webhook' },
 ];
 

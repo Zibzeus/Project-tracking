@@ -2,6 +2,7 @@ import type {
   AiBriefing,
   AppSettings,
   AssignmentRole,
+  AuditLogItem,
   BriefingKind,
   DashboardAiResponse,
   DocCategory,
@@ -249,6 +250,20 @@ export const api = {
     return request<{ projects: Project[] }>(`/api/projects?${search.toString()}`, { signal });
   },
 
+  listAuditLogs: (
+    params: { entityType?: string; entityId?: string; actorId?: string; action?: string; q?: string; limit?: number },
+    signal?: AbortSignal
+  ) => {
+    const search = new URLSearchParams();
+    if (params.entityType) search.set('entityType', params.entityType);
+    if (params.entityId) search.set('entityId', params.entityId);
+    if (params.actorId) search.set('actorId', params.actorId);
+    if (params.action) search.set('action', params.action);
+    if (params.q) search.set('q', params.q);
+    if (params.limit) search.set('limit', String(params.limit));
+    return request<{ logs: AuditLogItem[]; total: number }>(`/api/audit?${search.toString()}`, { signal });
+  },
+
   getProject: (projectId: string, signal?: AbortSignal) =>
     request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}`, { signal }),
 
@@ -285,6 +300,7 @@ export const api = {
       description: string;
       track: ProjectTrack;
       stage: ProjectStage;
+      customStage: string;
       status: ProjectStatus;
       priority: ProjectPriority;
       progress: number;
@@ -340,6 +356,7 @@ export const api = {
       isBlocker: boolean;
       nextAction?: string;
       stage?: ProjectStage;
+      customStage?: string;
       status?: ProjectStatus;
       progress?: number;
     }
@@ -347,6 +364,23 @@ export const api = {
     request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/updates`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  addProjectCriterion: (projectId: string, payload: { title: string; status?: CriteriaStatus; notes?: string }) =>
+    request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/criteria`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateProjectCriterion: (projectId: string, cid: string, payload: Partial<{ title: string; status: CriteriaStatus; notes: string }>) =>
+    request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/criteria/${encodeURIComponent(cid)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProjectCriterion: (projectId: string, cid: string) =>
+    request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/criteria/${encodeURIComponent(cid)}`, {
+      method: 'DELETE',
     }),
 
   deleteDocument: (docId: string) =>
@@ -459,7 +493,7 @@ export const api = {
     request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria/${encodeURIComponent(cid)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deletePovCriteria: (povId: string, cid: string) =>
     request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria/${encodeURIComponent(cid)}`, { method: 'DELETE' }),
-  logPovUpdate: (povId: string, payload: { note: string; nextAction?: string }) =>
+  logPovUpdate: (povId: string, payload: { note: string; nextAction?: string; stage?: string; customStage?: string }) =>
     request<{ pov: PovItem; syncedToProject: boolean }>(`/api/povs/${encodeURIComponent(povId)}/log`, { method: 'POST', body: JSON.stringify(payload) }),
 
   listSizingModules: (signal?: AbortSignal) =>

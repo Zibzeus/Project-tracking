@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { recordAudit } from './audit.mjs';
 import { isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { config } from './config.mjs';
 import { canEditProject } from './projects.mjs';
@@ -207,7 +208,9 @@ export async function handleDocumentRoutes(db, req, res, pathname, searchParams)
           stored_name, mime_type, size_bytes, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(docId, projectId, user.id, session.category, session.version_note, session.original_name, storedName, session.mime_type, finalSize, now);
-      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+      db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, projectId);
+      const projMeta = db.prepare('SELECT code, client_name FROM projects WHERE id = ?').get(projectId);
+      recordAudit(db, { entityType: 'project', entityId: projectId, entityLabel: projMeta ? `${projMeta.code} · ${projMeta.client_name}` : projectId, action: 'document_added', user, summary: `Mengunggah dokumen: ${session.original_name} (${session.category}).`, now });
       db.prepare('DELETE FROM upload_sessions WHERE id = ?').run(uploadId);
       fs.rmSync(session.temp_path, { recursive: true, force: true });
 
@@ -266,9 +269,11 @@ export async function handleDocumentRoutes(db, req, res, pathname, searchParams)
     }
 
     const filePath = path.join(config.uploadsDir, path.basename(doc.project_id), path.basename(doc.stored_name));
+    const now = nowIso();
     db.prepare('DELETE FROM project_documents WHERE id = ?').run(docId);
     fs.rmSync(filePath, { force: true });
-    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowIso(), doc.project_id);
+    db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, doc.project_id);
+    recordAudit(db, { entityType: 'project', entityId: doc.project_id, entityLabel: `${project.code} · ${project.client_name}`, action: 'document_deleted', user, summary: `Menghapus dokumen: ${doc.original_name}.`, now });
     sendJson(res, 200, { ok: true });
     return true;
   }

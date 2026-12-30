@@ -1,3 +1,4 @@
+import { diffFields, recordAudit } from './audit.mjs';
 import { requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
@@ -10,7 +11,11 @@ function listHydratedProducts(db) {
   const loadByUser = new Map(workload.members.map((m) => [m.userId, m]));
 
   const products = db.prepare(`
-    SELECT * FROM products ORDER BY is_active DESC, category ASC, name ASC
+    SELECT pr.*, uc.name AS created_by_name, uu.name AS updated_by_name
+    FROM products pr
+    LEFT JOIN users uc ON uc.id = pr.created_by
+    LEFT JOIN users uu ON uu.id = pr.updated_by
+    ORDER BY pr.is_active DESC, pr.category ASC, pr.name ASC
   `).all();
 
   const specialistRows = db.prepare(`
@@ -110,6 +115,8 @@ function listHydratedProducts(db) {
       category: prod.category,
       description: prod.description,
       isActive: Boolean(prod.is_active),
+      createdByName: prod.created_by_name || '',
+      updatedByName: prod.updated_by_name || prod.created_by_name || '',
       createdAt: prod.created_at,
       updatedAt: prod.updated_at,
       specialists,
@@ -162,12 +169,13 @@ export async function handleProductRoutes(db, req, res, pathname) {
     const now = nowIso();
     runInTransaction(db, () => {
       db.prepare(`
-        INSERT INTO products (id, name, vendor, category, description, is_active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(id, name, vendor, category, description, now, now);
+        INSERT INTO products (id, name, vendor, category, description, is_active, created_by, updated_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      `).run(id, name, vendor, category, description, user.id, user.id, now, now);
       if (Array.isArray(body.specialists)) {
         replaceSpecialists(db, id, body.specialists, now);
       }
+      recordAudit(db, { entityType: 'product', entityId: id, entityLabel: name, action: 'created', user, summary: `Produk ditambahkan (${vendor || category}).`, now });
     });
 
     const created = listHydratedProducts(db).find((p) => p.id === id);
@@ -199,12 +207,27 @@ export async function handleProductRoutes(db, req, res, pathname) {
 
       runInTransaction(db, () => {
         db.prepare(`
-          UPDATE products SET name = ?, vendor = ?, category = ?, description = ?, is_active = ?, updated_at = ?
+          UPDATE products SET name = ?, vendor = ?, category = ?, description = ?, is_active = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
-        `).run(name, vendor, category, description, isActive, now, productId);
+        `).run(name, vendor, category, description, isActive, user.id, now, productId);
         if (Array.isArray(body.specialists)) {
           replaceSpecialists(db, productId, body.specialists, now);
         }
+        recordAudit(db, {
+          entityType: 'product',
+          entityId: productId,
+          entityLabel: name,
+          action: 'updated',
+          user,
+          changes: diffFields(existing, { name, vendor, category, description, is_active: isActive }, [
+            { key: 'name', label: 'Nama Produk' },
+            { key: 'vendor', label: 'Vendor' },
+            { key: 'category', label: 'Kategori' },
+            { key: 'description', label: 'Deskripsi' },
+            { key: 'is_active', label: 'Aktif', format: (v) => (v ? 'Ya' : 'Tidak') },
+          ]),
+          now,
+        });
       });
 
       const updated = listHydratedProducts(db).find((p) => p.id === productId);
@@ -214,6 +237,7 @@ export async function handleProductRoutes(db, req, res, pathname) {
 
     if (req.method === 'DELETE') {
       requireLeaderOrAdmin(user);
+      recordAudit(db, { entityType: 'product', entityId: productId, entityLabel: existing.name, action: 'deleted', user, summary: 'Produk dihapus dari katalog.' });
       db.prepare('DELETE FROM products WHERE id = ?').run(productId);
       sendJson(res, 200, { ok: true });
       return true;

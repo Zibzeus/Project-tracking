@@ -67,6 +67,7 @@ export interface TeamRequestItem {
   productName: string | null;
   requesterId: string;
   requesterName: string;
+  updatedByName?: string;
   assignedTo: string | null;
   assignedToName: string | null;
   leaderResponse: string;
@@ -105,6 +106,48 @@ export interface LatestUpdate {
   authorName: string;
 }
 
+export interface AuditChange {
+  field: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  entityType: string;
+  entityId: string;
+  entityLabel: string;
+  action: string;
+  actorId: string | null;
+  actorName: string;
+  changes: AuditChange[];
+  summary: string;
+  createdAt: string;
+}
+
+export interface ProjectCriterion {
+  id: string;
+  projectId: string;
+  title: string;
+  status: CriteriaStatus;
+  notes: string;
+  createdByName: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LinkedPovRef {
+  id: string;
+  code: string;
+  stage: string;
+  customStage: string;
+  status: string;
+  licenseExpiry: string | null;
+  demoUnitName: string | null;
+}
+
 export interface Project {
   id: string;
   code: string;
@@ -114,6 +157,7 @@ export interface Project {
   description: string;
   track: ProjectTrack;
   stage: ProjectStage;
+  customStage?: string;
   phase: ProjectPhase;
   status: ProjectStatus;
   priority: ProjectPriority;
@@ -128,6 +172,8 @@ export interface Project {
   targetDate: string | null;
   createdBy: string;
   createdByName: string;
+  updatedBy?: string | null;
+  updatedByName?: string;
   createdAt: string;
   updatedAt: string;
   members: ProjectMember[];
@@ -136,6 +182,7 @@ export interface Project {
   documentCount: number;
   documentBytes: number;
   latestUpdate: LatestUpdate | null;
+  linkedPov?: LinkedPovRef | null;
 }
 
 export interface ProjectUpdate {
@@ -149,6 +196,8 @@ export interface ProjectUpdate {
   phaseSnapshot: ProjectPhase;
   statusSnapshot: ProjectStatus;
   progressSnapshot: number;
+  stageLabel?: string;
+  nextActionSnapshot?: string;
   createdAt: string;
 }
 
@@ -169,6 +218,8 @@ export interface ProjectDetail {
   project: Project;
   updates: ProjectUpdate[];
   documents: ProjectDocument[];
+  criteria?: ProjectCriterion[];
+  auditLogs?: AuditLogItem[];
 }
 
 export interface WorkloadAssignment {
@@ -274,6 +325,8 @@ export interface ProductItem {
   category: string;
   description: string;
   isActive: boolean;
+  createdByName?: string;
+  updatedByName?: string;
   specialists: ProductSpecialist[];
   projects: ProductProjectRow[];
   activeProjectCount: number;
@@ -475,6 +528,50 @@ export function formatDateTime(value: string): string {
   }).format(dt);
 }
 
+export function formatDateTimeWib(value: string): string {
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return value;
+  const datePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(dt);
+  const timePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+  return `${datePart}, ${timePart} WIB`;
+}
+
+export const AUDIT_ACTION_LABELS: Record<string, { label: string; cls: string }> = {
+  created: { label: 'Dibuat', cls: 'badge badge-ok' },
+  updated: { label: 'Diubah', cls: 'badge badge-accent' },
+  deleted: { label: 'Dihapus', cls: 'badge badge-danger' },
+  logged: { label: 'Update Feed', cls: 'badge badge-blue' },
+  handover: { label: 'Handover', cls: 'badge badge-ok' },
+  member_added: { label: 'Tim Ditambah', cls: 'badge badge-accent' },
+  member_removed: { label: 'Tim Dilepas', cls: 'badge badge-neutral' },
+  document_added: { label: 'Upload Dok', cls: 'badge badge-blue' },
+  document_deleted: { label: 'Hapus Dok', cls: 'badge badge-danger' },
+  criteria_updated: { label: 'Use Case', cls: 'badge badge-warn' },
+  touched: { label: 'No Change', cls: 'badge badge-neutral' },
+};
+
+export const AUDIT_ENTITY_LABELS: Record<string, string> = {
+  project: 'Project',
+  pov: 'PoV',
+  demo_unit: 'Demo Unit',
+  product: 'Produk',
+  module: 'Module Katalog',
+  sizing_quote: 'BOM Quote',
+  request: 'Request Matrix',
+  showcase: 'Showcase',
+  sync_meeting: 'Sync Meeting',
+};
+
 export function hasRole(user: User, role: UserRole): boolean {
   return user.role === role || user.secondaryRole === role;
 }
@@ -576,6 +673,8 @@ export interface DemoUnit {
   picName: string | null;
   location: string;
   notes: string;
+  createdByName?: string;
+  updatedByName?: string;
   history: DemoUnitHistory[];
 }
 
@@ -592,6 +691,16 @@ export interface PovCriteria {
   notes: string;
 }
 
+export interface PovLogEntry {
+  id: string;
+  povId: string;
+  authorName: string;
+  stageLabel: string;
+  note: string;
+  nextAction: string;
+  createdAt: string;
+}
+
 export interface PovItem {
   id: string;
   code: string;
@@ -604,6 +713,7 @@ export interface PovItem {
   platform: string;
   modules: string[];
   stage: string;
+  customStage?: string;
   status: PovStatus;
   leadBy: PovLeadBy;
   engagement: PovEngagement;
@@ -622,6 +732,11 @@ export interface PovItem {
   docsLinks: Record<string, string>;
   criteria: PovCriteria[];
   criteriaSummary: { passed: number; total: number };
+  logs?: PovLogEntry[];
+  createdByName?: string;
+  updatedByName?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ProductModuleRef {
@@ -647,6 +762,8 @@ export interface ProductModule {
   defaultTerm: string;
   defaultNotes: string;
   sortOrder: number;
+  createdByName?: string;
+  updatedByName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -696,6 +813,7 @@ export interface SizingQuote {
   vmSpecs: Partial<VmSpecs>;
   notes: string;
   creatorName: string;
+  updatedByName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -739,6 +857,7 @@ export interface SyncMeeting {
   summary: string;
   createdBy: string;
   creatorName: string;
+  updatedByName?: string;
   items: SyncActionItem[];
   openCount: number;
   doneCount: number;

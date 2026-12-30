@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, setStoredToken } from './api';
+import { AuditLogView } from './components/AuditLogView';
 import { BiweeklySyncView } from './components/BiweeklySyncView';
 import { CommandCenterView } from './components/CommandCenterView';
 import { CommandPalette, type NavPageKey } from './components/CommandPalette';
@@ -16,6 +17,7 @@ import {
   IconEyeOff,
   IconFlask,
   IconGauge,
+  IconHistory,
   IconHome,
   IconLayers,
   IconLogout,
@@ -34,7 +36,7 @@ import { PostSalesDashboardView } from './components/PostSalesDashboardView';
 import { PovTrackerView } from './components/PovTrackerView';
 import { PresalesDashboardView } from './components/PresalesDashboardView';
 import { ProductHubView } from './components/ProductHubView';
-import { ProjectDetailDialog } from './components/ProjectDetailDialog';
+import { ProjectWorkspaceView } from './components/ProjectWorkspaceView';
 import { RequestsMatrixView } from './components/RequestsMatrixView';
 import { SettingsView } from './components/SettingsView';
 import { SetupAuthView } from './components/SetupAuthView';
@@ -43,6 +45,7 @@ import { TeamView } from './components/TeamView';
 import { WorkloadView } from './components/WorkloadView';
 import {
   type DemoUnitsResponse,
+  isLeaderOrAdmin,
   maskCustomerName,
   type PovItem,
   type ProductItem,
@@ -264,6 +267,11 @@ export default function App() {
     setAuth({ kind: 'login' });
   }
 
+  function goPage(next: NavPageKey) {
+    setSelectedProjectId(null);
+    setPage(next);
+  }
+
   function handleOpenByCode(code: string) {
     const found = projects.find((p) => p.code === code);
     if (found) setSelectedProjectId(found.id);
@@ -394,95 +402,95 @@ export default function App() {
       <div className="app-body">
         <aside className="sidebar" aria-label="Navigasi modul">
           <div className="nav-section-label">Ringkasan</div>
-          <button type="button" className="nav-btn" aria-current={page === 'command' ? 'page' : undefined} onClick={() => setPage('command')}>
+          <button type="button" className="nav-btn" aria-current={page === 'command' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('command')}>
             <span className="nav-btn-inner">
-              {page === 'command' ? <span className="nav-dot" /> : null}
+              {page === 'command' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconHome size={16} />
               Command Center
             </span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'grand' ? 'page' : undefined} onClick={() => setPage('grand')}>
+          <button type="button" className="nav-btn" aria-current={page === 'grand' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('grand')}>
             <span className="nav-btn-inner">
-              {page === 'grand' ? <span className="nav-dot" /> : null}
+              {page === 'grand' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconChart size={16} />
               Grand Dashboard
             </span>
           </button>
 
           <div className="nav-section-label">Sales Engineering</div>
-          <button type="button" className="nav-btn" aria-current={page === 'presales' ? 'page' : undefined} onClick={() => { setQuickUpdateMode(false); setPage('presales'); }}>
+          <button type="button" className="nav-btn" aria-current={page === 'presales' && !selectedProjectId ? 'page' : undefined} onClick={() => { setQuickUpdateMode(false); goPage('presales'); }}>
             <span className="nav-btn-inner">
-              {page === 'presales' ? <span className="nav-dot" /> : null}
+              {page === 'presales' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconPipeline size={16} />
               Pre-Sales Pipeline
             </span>
             <span className="nav-count">{presalesActiveCount}</span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'povs' ? 'page' : undefined} onClick={() => setPage('povs')}>
+          <button type="button" className="nav-btn" aria-current={page === 'povs' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('povs')}>
             <span className="nav-btn-inner">
-              {page === 'povs' ? <span className="nav-dot" /> : null}
+              {page === 'povs' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconFlask size={16} />
               PoV Tracker
             </span>
             <span className="nav-count">{activePovCount}</span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'hardware' ? 'page' : undefined} onClick={() => setPage('hardware')}>
+          <button type="button" className="nav-btn" aria-current={page === 'hardware' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('hardware')}>
             <span className="nav-btn-inner">
-              {page === 'hardware' ? <span className="nav-dot" /> : null}
+              {page === 'hardware' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconServer size={16} />
               Demo Units
             </span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'postsales' ? 'page' : undefined} onClick={() => setPage('postsales')}>
+          <button type="button" className="nav-btn" aria-current={page === 'postsales' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('postsales')}>
             <span className="nav-btn-inner">
-              {page === 'postsales' ? <span className="nav-dot" /> : null}
+              {page === 'postsales' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconDeploy size={16} />
               Post-Sales
             </span>
             <span className="nav-count">{postsalesActiveCount}</span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'sizing' ? 'page' : undefined} onClick={() => setPage('sizing')}>
+          <button type="button" className="nav-btn" aria-current={page === 'sizing' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('sizing')}>
             <span className="nav-btn-inner">
-              {page === 'sizing' ? <span className="nav-dot" /> : null}
+              {page === 'sizing' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconCalculator size={16} />
               BOM &amp; VM Sizing
             </span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'showcase' ? 'page' : undefined} onClick={() => setPage('showcase')}>
+          <button type="button" className="nav-btn" aria-current={page === 'showcase' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('showcase')}>
             <span className="nav-btn-inner">
-              {page === 'showcase' ? <span className="nav-dot" /> : null}
+              {page === 'showcase' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconPresentation size={16} />
               Content Showcase
             </span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'biweekly' ? 'page' : undefined} onClick={() => setPage('biweekly')}>
+          <button type="button" className="nav-btn" aria-current={page === 'biweekly' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('biweekly')}>
             <span className="nav-btn-inner">
-              {page === 'biweekly' ? <span className="nav-dot" /> : null}
+              {page === 'biweekly' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconSync size={16} />
               Biweekly Sync Hub
             </span>
           </button>
 
           <div className="nav-section-label">Kapasitas &amp; Produk</div>
-          <button type="button" className="nav-btn" aria-current={page === 'workload' ? 'page' : undefined} onClick={() => setPage('workload')}>
+          <button type="button" className="nav-btn" aria-current={page === 'workload' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('workload')}>
             <span className="nav-btn-inner">
-              {page === 'workload' ? <span className="nav-dot" /> : null}
+              {page === 'workload' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconGauge size={16} />
               Workload Monitor
             </span>
             {overloadCount > 0 ? <span className="nav-count nav-count-danger">{overloadCount}</span> : null}
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'products' ? 'page' : undefined} onClick={() => setPage('products')}>
+          <button type="button" className="nav-btn" aria-current={page === 'products' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('products')}>
             <span className="nav-btn-inner">
-              {page === 'products' ? <span className="nav-dot" /> : null}
+              {page === 'products' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconLayers size={16} />
               Product Hub
             </span>
             <span className="nav-count">{products.length}</span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'requests' ? 'page' : undefined} onClick={() => setPage('requests')}>
+          <button type="button" className="nav-btn" aria-current={page === 'requests' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('requests')}>
             <span className="nav-btn-inner">
-              {page === 'requests' ? <span className="nav-dot" /> : null}
+              {page === 'requests' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconMatrix size={16} />
               Request &amp; Matrix
             </span>
@@ -494,16 +502,25 @@ export default function App() {
           </button>
 
           <div className="nav-section-label">Sistem</div>
-          <button type="button" className="nav-btn" aria-current={page === 'team' ? 'page' : undefined} onClick={() => setPage('team')}>
+          <button type="button" className="nav-btn" aria-current={page === 'team' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('team')}>
             <span className="nav-btn-inner">
-              {page === 'team' ? <span className="nav-dot" /> : null}
+              {page === 'team' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconUsers size={16} />
               Tim IT
             </span>
           </button>
-          <button type="button" className="nav-btn" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => setPage('settings')}>
+          {isLeaderOrAdmin(auth.user) ? (
+            <button type="button" className="nav-btn" aria-current={page === 'audit' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('audit')}>
+              <span className="nav-btn-inner">
+                {page === 'audit' && !selectedProjectId ? <span className="nav-dot" /> : null}
+                <IconHistory size={16} />
+                Audit Log
+              </span>
+            </button>
+          ) : null}
+          <button type="button" className="nav-btn" aria-current={page === 'settings' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('settings')}>
             <span className="nav-btn-inner">
-              {page === 'settings' ? <span className="nav-dot" /> : null}
+              {page === 'settings' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconSettings size={16} />
               Pengaturan
             </span>
@@ -520,7 +537,24 @@ export default function App() {
         </aside>
 
         <main className="main-area">
-          {page === 'command' ? (
+          {selectedProjectId ? (
+            <ProjectWorkspaceView
+              projectId={selectedProjectId}
+              user={auth.user}
+              users={users}
+              products={products}
+              privacyMask={privacyMask}
+              onBack={() => setSelectedProjectId(null)}
+              onChanged={() => void refreshAll()}
+              onDeleted={() => {
+                setSelectedProjectId(null);
+                void refreshAll();
+              }}
+              onOpenPovs={() => goPage('povs')}
+            />
+          ) : (
+            <>
+              {page === 'command' ? (
             <CommandCenterView
               user={auth.user}
               projects={projects}
@@ -683,29 +717,39 @@ export default function App() {
             />
           ) : null}
 
+          {page === 'audit' ? (
+            <AuditLogView
+              user={auth.user}
+              users={users}
+              onOpenProject={(id) => setSelectedProjectId(id)}
+            />
+          ) : null}
+
           {page === 'settings' ? (
             <SettingsView
               user={auth.user}
               onProfileUpdated={(updated) => setAuth({ kind: 'ready', user: updated })}
             />
           ) : null}
+            </>
+          )}
         </main>
       </div>
 
       <nav className="mobile-nav" aria-label="Navigasi seluler">
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'command' ? 'page' : undefined} onClick={() => setPage('command')}>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'command' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('command')}>
           <IconHome size={18} /><span>Home</span>
         </button>
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'presales' ? 'page' : undefined} onClick={() => { setQuickUpdateMode(false); setPage('presales'); }}>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'presales' && !selectedProjectId ? 'page' : undefined} onClick={() => { setQuickUpdateMode(false); goPage('presales'); }}>
           <IconPipeline size={18} /><span>Presales</span>
         </button>
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'postsales' ? 'page' : undefined} onClick={() => setPage('postsales')}>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'postsales' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('postsales')}>
           <IconDeploy size={18} /><span>Post-Sales</span>
         </button>
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'povs' ? 'page' : undefined} onClick={() => setPage('povs')}>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'povs' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('povs')}>
           <IconFlask size={18} /><span>PoVs</span>
         </button>
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'requests' ? 'page' : undefined} onClick={() => setPage('requests')}>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'requests' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('requests')}>
           <IconMatrix size={18} /><span>Matrix</span>
         </button>
       </nav>
@@ -717,11 +761,11 @@ export default function App() {
         products={products}
         users={users}
         onClose={() => setPaletteOpen(false)}
-        onNavigate={(next) => setPage(next)}
+        onNavigate={(next) => goPage(next)}
         onOpenProject={(id) => setSelectedProjectId(id)}
         onOpenQuickUpdate={() => {
           setQuickUpdateMode(true);
-          setPage('presales');
+          goPage('presales');
         }}
       />
 
@@ -735,20 +779,6 @@ export default function App() {
         onCreated={(id) => {
           void refreshAll();
           setSelectedProjectId(id);
-        }}
-      />
-
-      <ProjectDetailDialog
-        projectId={selectedProjectId}
-        user={auth.user}
-        users={users}
-        products={products}
-        privacyMask={privacyMask}
-        onClose={() => setSelectedProjectId(null)}
-        onChanged={() => void refreshAll()}
-        onDeleted={() => {
-          setSelectedProjectId(null);
-          void refreshAll();
         }}
       />
     </div>

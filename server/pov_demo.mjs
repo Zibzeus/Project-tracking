@@ -1,7 +1,17 @@
+import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, requireAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { config } from './config.mjs';
 import { runInTransaction } from './db.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+
+const POV_STAGE_LABEL_MAP = {
+  pre_pov: 'Pre-PoV',
+  deployment: 'Deployment Unit',
+  data_feed: 'Data Feed Validation',
+  w1_workshop: 'W1 Workshop',
+  w2_workshop: 'W2 Workshop',
+  wrap_up: 'Wrap Up',
+};
 
 const UNIT_STATUSES = ['ready', 'on_pov', 'booked', 'maintenance'];
 const POV_STATUSES = ['active', 'won', 'lost', 'cancelled'];
@@ -47,11 +57,15 @@ function listDemoUnits(db) {
     SELECT du.*,
            pr.name AS product_name,
            p.code AS project_code,
-           u.name AS pic_name
+           u.name AS pic_name,
+           uc.name AS created_by_name,
+           uu.name AS updated_by_name
     FROM demo_units du
     LEFT JOIN products pr ON pr.id = du.product_id
     LEFT JOIN projects p ON p.id = du.project_id
     LEFT JOIN users u ON u.id = du.pic_user_id
+    LEFT JOIN users uc ON uc.id = du.created_by
+    LEFT JOIN users uu ON uu.id = du.updated_by
     ORDER BY du.status = 'on_pov' DESC, du.status = 'booked' DESC, du.name ASC
   `).all();
 
@@ -94,6 +108,8 @@ function listDemoUnits(db) {
     picName: r.pic_name || null,
     location: r.location || '',
     notes: r.notes || '',
+    createdByName: r.created_by_name || '',
+    updatedByName: r.updated_by_name || r.created_by_name || '',
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     history: historyMap.get(r.id) || [],
@@ -115,6 +131,26 @@ function hydratePovs(db, rows) {
   const criteriaRows = db.prepare(`
     SELECT * FROM pov_criteria WHERE pov_id IN (${placeholders}) ORDER BY created_at ASC
   `).all(...ids);
+  const logRows = db.prepare(`
+    SELECT l.*, u.name AS user_name
+    FROM pov_logs l
+    LEFT JOIN users u ON u.id = l.user_id
+    WHERE l.pov_id IN (${placeholders})
+    ORDER BY l.created_at DESC
+  `).all(...ids);
+  const logMap = new Map();
+  for (const l of logRows) {
+    if (!logMap.has(l.pov_id)) logMap.set(l.pov_id, []);
+    logMap.get(l.pov_id).push({
+      id: l.id,
+      povId: l.pov_id,
+      authorName: l.author_name || l.user_name || 'System',
+      stageLabel: l.stage_label || '',
+      note: l.note,
+      nextAction: l.next_action || '',
+      createdAt: l.created_at,
+    });
+  }
   const critMap = new Map();
   for (const c of criteriaRows) {
     if (!critMap.has(c.pov_id)) critMap.set(c.pov_id, []);
@@ -147,6 +183,7 @@ function hydratePovs(db, rows) {
       platform: r.platform || '',
       modules: Array.isArray(modules) ? modules : [],
       stage: r.stage,
+      customStage: r.custom_stage || '',
       status: r.status,
       leadBy: r.lead_by,
       engagement: r.engagement,
@@ -168,6 +205,9 @@ function hydratePovs(db, rows) {
         passed: criteria.filter((c) => c.status === 'passed').length,
         total: criteria.length,
       },
+      logs: logMap.get(r.id) || [],
+      createdByName: r.created_by_name || '',
+      updatedByName: r.updated_by_name || r.created_by_name || '',
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -182,13 +222,17 @@ function getPovById(db, povId) {
            mp.name AS main_pic_name,
            bp.name AS backup_pic_name,
            du.name AS demo_unit_name,
-           du.serial_number AS demo_unit_serial
+           du.serial_number AS demo_unit_serial,
+           uc.name AS created_by_name,
+           uu.name AS updated_by_name
     FROM povs pv
     LEFT JOIN projects p ON p.id = pv.project_id
     LEFT JOIN products pr ON pr.id = pv.product_id
     LEFT JOIN users mp ON mp.id = pv.main_pic_id
     LEFT JOIN users bp ON bp.id = pv.backup_pic_id
     LEFT JOIN demo_units du ON du.id = pv.demo_unit_id
+    LEFT JOIN users uc ON uc.id = pv.created_by
+    LEFT JOIN users uu ON uu.id = pv.updated_by
     WHERE pv.id = ?
   `).get(povId);
   return row ? hydratePovs(db, [row])[0] : null;
@@ -257,15 +301,16 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     const now = nowIso();
     runInTransaction(db, () => {
       db.prepare(`
-        INSERT INTO demo_units (id, name, model, serial_number, product_id, owner, status, project_id, customer_name, pic_user_id, location, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO demo_units (id, name, model, serial_number, product_id, owner, status, project_id, customer_name, pic_user_id, location, notes, created_by, updated_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, name, String(body.model || '').trim(), serialNumber, productId,
         String(body.owner || 'Virtus Pool').trim(), status, projectId,
         String(body.customerName || '').trim(), picUserId,
-        String(body.location || 'Office Jakarta').trim(), String(body.notes || '').trim(), now, now
+        String(body.location || 'Office Jakarta').trim(), String(body.notes || '').trim(), user.id, user.id, now, now
       );
       recordUnitHistory(db, id, 'created', status, body.customerName || '', 'Unit ditambahkan ke inventaris.', user.id, now);
+      recordAudit(db, { entityType: 'demo_unit', entityId: id, entityLabel: `${name} (${serialNumber})`, action: 'created', user, summary: `Demo unit ditambahkan (${status}).`, now });
     });
     const unit = listDemoUnits(db).units.find((u) => u.id === id);
     sendJson(res, 201, { unit });
@@ -300,12 +345,27 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       const now = nowIso();
       runInTransaction(db, () => {
         db.prepare(`
-          UPDATE demo_units SET name = ?, model = ?, product_id = ?, owner = ?, status = ?, project_id = ?, customer_name = ?, pic_user_id = ?, location = ?, notes = ?, updated_at = ?
+          UPDATE demo_units SET name = ?, model = ?, product_id = ?, owner = ?, status = ?, project_id = ?, customer_name = ?, pic_user_id = ?, location = ?, notes = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
-        `).run(name, model, productId, owner, status, projectId, customerName, picUserId, location, notes, now, unitId);
+        `).run(name, model, productId, owner, status, projectId, customerName, picUserId, location, notes, user.id, now, unitId);
         if (status !== existing.status || customerName !== existing.customer_name || location !== existing.location) {
           recordUnitHistory(db, unitId, 'updated', status, customerName, notes || `Status: ${existing.status} → ${status}`, user.id, now);
         }
+        recordAudit(db, {
+          entityType: 'demo_unit',
+          entityId: unitId,
+          entityLabel: `${name} (${existing.serial_number})`,
+          action: 'updated',
+          user,
+          changes: diffFields(existing, { name, model, owner, status, customer_name: customerName, location, notes }, [
+            { key: 'name', label: 'Nama Unit' },
+            { key: 'status', label: 'Status' },
+            { key: 'customer_name', label: 'Customer' },
+            { key: 'location', label: 'Lokasi' },
+            { key: 'notes', label: 'Catatan' },
+          ]),
+          now,
+        });
       });
       sendJson(res, 200, { unit: listDemoUnits(db).units.find((u) => u.id === unitId) });
       return true;
@@ -313,6 +373,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
 
     if (req.method === 'DELETE') {
       requireLeaderOrAdmin(user);
+      recordAudit(db, { entityType: 'demo_unit', entityId: unitId, entityLabel: `${existing.name} (${existing.serial_number})`, action: 'deleted', user, summary: 'Demo unit dihapus.' });
       db.prepare('DELETE FROM demo_units WHERE id = ?').run(unitId);
       sendJson(res, 200, { ok: true });
       return true;
@@ -328,13 +389,17 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
              mp.name AS main_pic_name,
              bp.name AS backup_pic_name,
              du.name AS demo_unit_name,
-             du.serial_number AS demo_unit_serial
+             du.serial_number AS demo_unit_serial,
+             uc.name AS created_by_name,
+             uu.name AS updated_by_name
       FROM povs pv
       LEFT JOIN projects p ON p.id = pv.project_id
       LEFT JOIN products pr ON pr.id = pv.product_id
       LEFT JOIN users mp ON mp.id = pv.main_pic_id
       LEFT JOIN users bp ON bp.id = pv.backup_pic_id
       LEFT JOIN demo_units du ON du.id = pv.demo_unit_id
+      LEFT JOIN users uc ON uc.id = pv.created_by
+      LEFT JOIN users uu ON uu.id = pv.updated_by
       ORDER BY pv.status = 'active' DESC, COALESCE(pv.license_expiry, '9999-12-31') ASC, pv.updated_at DESC
     `).all();
     sendJson(res, 200, { povs: hydratePovs(db, rows) });
@@ -358,6 +423,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     const demoUnitId = body.demoUnitId && db.prepare('SELECT id FROM demo_units WHERE id = ?').get(String(body.demoUnitId)) ? String(body.demoUnitId) : null;
     const modules = Array.isArray(body.modules) ? body.modules.map((m) => String(m).trim()).filter(Boolean) : [];
 
+    const customStage = String(body.customStage || '').trim().slice(0, 80);
     const id = newId();
     const code = generatePovCode(db);
     const now = nowIso();
@@ -365,17 +431,17 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       db.prepare(`
         INSERT INTO povs (
           id, code, project_id, product_id, customer_name, partner_name, platform, modules_json,
-          stage, status, lead_by, engagement, main_pic_id, backup_pic_id, demo_unit_id,
-          competition, license_expiry, result_notes, architecture_notes, docs_links_json, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          stage, custom_stage, status, lead_by, engagement, main_pic_id, backup_pic_id, demo_unit_id,
+          competition, license_expiry, result_notes, architecture_notes, docs_links_json, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, code, projectId, productId, customerName, String(body.partnerName || '').trim(),
         String(body.platform || '').trim(), JSON.stringify(modules),
-        String(body.stage || 'pre_pov').trim(), status, leadBy, engagement,
+        String(body.stage || 'pre_pov').trim(), customStage, status, leadBy, engagement,
         mainPicId, backupPicId, demoUnitId, String(body.competition || '').trim(),
         body.licenseExpiry || null, String(body.resultNotes || '').trim(),
         String(body.architectureNotes || '').trim(), JSON.stringify(body.docsLinks || {}),
-        user.id, now, now
+        user.id, user.id, now, now
       );
       if (Array.isArray(body.criteria)) {
         const ins = db.prepare('INSERT INTO pov_criteria (id, pov_id, title, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -387,6 +453,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       if (demoUnitId && status === 'active') {
         assignDemoUnit(db, demoUnitId, { code, project_id: projectId, customer_name: customerName, main_pic_id: mainPicId }, user.id, now);
       }
+      recordAudit(db, { entityType: 'pov', entityId: id, entityLabel: `${code} · ${customerName}`, action: 'created', user, summary: `PoV baru dibuat (${customStage || POV_STAGE_LABEL_MAP[body.stage || 'pre_pov'] || body.stage || 'pre_pov'}).`, now });
     });
     sendJson(res, 201, { pov: getPovById(db, id) });
     return true;
@@ -421,15 +488,19 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       const nextBackupPic = body.backupPicId !== undefined
         ? (body.backupPicId && db.prepare('SELECT id FROM users WHERE id = ?').get(String(body.backupPicId)) ? String(body.backupPicId) : null)
         : existing.backup_pic_id;
+      const nextStage = body.stage !== undefined ? String(body.stage).trim() : existing.stage;
+      const nextCustomStage = body.customStage !== undefined
+        ? String(body.customStage || '').trim().slice(0, 80)
+        : (body.stage !== undefined ? '' : (existing.custom_stage || ''));
       const now = nowIso();
 
       runInTransaction(db, () => {
         db.prepare(`
           UPDATE povs SET
             project_id = ?, product_id = ?, customer_name = ?, partner_name = ?, platform = ?,
-            modules_json = ?, stage = ?, status = ?, lead_by = ?, engagement = ?,
+            modules_json = ?, stage = ?, custom_stage = ?, status = ?, lead_by = ?, engagement = ?,
             main_pic_id = ?, backup_pic_id = ?, demo_unit_id = ?, competition = ?,
-            license_expiry = ?, result_notes = ?, architecture_notes = ?, docs_links_json = ?, updated_at = ?
+            license_expiry = ?, result_notes = ?, architecture_notes = ?, docs_links_json = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(
           nextProjectId,
@@ -438,7 +509,8 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           body.partnerName !== undefined ? String(body.partnerName).trim() : existing.partner_name,
           body.platform !== undefined ? String(body.platform).trim() : existing.platform,
           body.modules !== undefined ? JSON.stringify(Array.isArray(body.modules) ? body.modules : []) : existing.modules_json,
-          body.stage !== undefined ? String(body.stage).trim() : existing.stage,
+          nextStage,
+          nextCustomStage,
           nextStatus,
           body.leadBy !== undefined && POV_LEADS.includes(body.leadBy) ? body.leadBy : existing.lead_by,
           body.engagement !== undefined && POV_ENGAGEMENTS.includes(body.engagement) ? body.engagement : existing.engagement,
@@ -450,6 +522,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           body.resultNotes !== undefined ? String(body.resultNotes).trim() : existing.result_notes,
           body.architectureNotes !== undefined ? String(body.architectureNotes).trim() : existing.architecture_notes,
           body.docsLinks !== undefined ? JSON.stringify(body.docsLinks || {}) : existing.docs_links_json,
+          user.id,
           now,
           povId
         );
@@ -462,6 +535,31 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         } else if (nextStatus === 'active' && nextDemoUnitId && nextDemoUnitId !== existing.demo_unit_id) {
           assignDemoUnit(db, nextDemoUnitId, { code: existing.code, project_id: nextProjectId, customer_name: nextCustomer, main_pic_id: nextMainPic }, user.id, now);
         }
+
+        recordAudit(db, {
+          entityType: 'pov',
+          entityId: povId,
+          entityLabel: `${existing.code} · ${nextCustomer}`,
+          action: 'updated',
+          user,
+          changes: diffFields(existing, {
+            ...existing,
+            stage: nextStage,
+            custom_stage: nextCustomStage,
+            status: nextStatus,
+            engagement: body.engagement !== undefined && POV_ENGAGEMENTS.includes(body.engagement) ? body.engagement : existing.engagement,
+            license_expiry: body.licenseExpiry !== undefined ? (body.licenseExpiry || null) : existing.license_expiry,
+            competition: body.competition !== undefined ? String(body.competition).trim() : existing.competition,
+          }, [
+            { key: 'stage', label: 'Stage', format: (v) => POV_STAGE_LABEL_MAP[v] || v },
+            { key: 'custom_stage', label: 'Custom Stage' },
+            { key: 'status', label: 'Status' },
+            { key: 'engagement', label: 'Engagement' },
+            { key: 'license_expiry', label: 'License Expiry' },
+            { key: 'competition', label: 'Kompetitor' },
+          ]),
+          now,
+        });
       });
 
       sendJson(res, 200, { pov: getPovById(db, povId) });
@@ -475,6 +573,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         if (existing.demo_unit_id) {
           releaseDemoUnit(db, existing.demo_unit_id, `PoV ${existing.code} dihapus`, user.id, now);
         }
+        recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${existing.code} · ${existing.customer_name}`, action: 'deleted', user, summary: 'PoV dihapus.', now });
         db.prepare('DELETE FROM povs WHERE id = ?').run(povId);
       });
       sendJson(res, 200, { ok: true });
@@ -484,24 +583,29 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
 
   const critAddMatch = pathname.match(/^\/api\/povs\/([^/]+)\/criteria$/);
   if (req.method === 'POST' && critAddMatch) {
-    requireAuth(db, req);
+    const { user } = requireAuth(db, req);
     const povId = decodeURIComponent(critAddMatch[1]);
-    if (!db.prepare('SELECT id FROM povs WHERE id = ?').get(povId)) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const pov = db.prepare('SELECT id, code, customer_name FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
     const body = await readJsonBody(req);
     const title = String(body.title || '').trim();
     if (title.length < 2) throw new HttpError(400, 'Kriteria sukses wajib diisi.');
     const now = nowIso();
     db.prepare('INSERT INTO pov_criteria (id, pov_id, title, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(newId(), povId, title.slice(0, 200), CRITERIA_STATUSES.includes(body.status) ? body.status : 'in_progress', String(body.notes || '').trim(), now, now);
+    db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+    recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: `Menambah kriteria PoV: "${title}".`, now });
     sendJson(res, 201, { pov: getPovById(db, povId) });
     return true;
   }
 
   const critModMatch = pathname.match(/^\/api\/povs\/([^/]+)\/criteria\/([^/]+)$/);
   if (critModMatch) {
-    requireAuth(db, req);
+    const { user } = requireAuth(db, req);
     const povId = decodeURIComponent(critModMatch[1]);
     const cid = decodeURIComponent(critModMatch[2]);
+    const pov = db.prepare('SELECT id, code, customer_name FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
     if (req.method === 'PATCH') {
       const existing = db.prepare('SELECT * FROM pov_criteria WHERE id = ? AND pov_id = ?').get(cid, povId);
       if (!existing) throw new HttpError(404, 'Kriteria tidak ditemukan.');
@@ -509,13 +613,19 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       const nextStatus = body.status && CRITERIA_STATUSES.includes(body.status) ? body.status : existing.status;
       const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
       const nextNotes = body.notes !== undefined ? String(body.notes).trim() : existing.notes;
+      const now = nowIso();
       db.prepare('UPDATE pov_criteria SET title = ?, status = ?, notes = ?, updated_at = ? WHERE id = ?')
-        .run(nextTitle, nextStatus, nextNotes, nowIso(), cid);
+        .run(nextTitle, nextStatus, nextNotes, now, cid);
+      db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: `Kriteria "${nextTitle}": ${existing.status} → ${nextStatus}.`, now });
       sendJson(res, 200, { pov: getPovById(db, povId) });
       return true;
     }
     if (req.method === 'DELETE') {
+      const now = nowIso();
       db.prepare('DELETE FROM pov_criteria WHERE id = ? AND pov_id = ?').run(cid, povId);
+      db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: 'Menghapus kriteria PoV.', now });
       sendJson(res, 200, { pov: getPovById(db, povId) });
       return true;
     }
@@ -528,21 +638,39 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     const pov = db.prepare('SELECT * FROM povs WHERE id = ?').get(povId);
     if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
     const body = await readJsonBody(req);
-    const note = String(body.note || '').trim();
-    if (note.length < 2) throw new HttpError(400, 'Catatan update PoV wajib diisi.');
-    const nextAction = String(body.nextAction || '').trim();
+    const rawNote = String(body.note || '').trim().slice(0, 4000);
+    const nextAction = String(body.nextAction || '').trim().slice(0, 1000);
+    const nextStage = body.stage ? String(body.stage).trim() : pov.stage;
+    const hasCustomStageInput = body.customStage !== undefined;
+    const incomingCustomStage = hasCustomStageInput ? String(body.customStage || '').trim().slice(0, 80) : '';
+    const nextCustomStage = incomingCustomStage
+      ? incomingCustomStage
+      : (hasCustomStageInput || body.stage ? '' : (pov.custom_stage || ''));
+    const stageLabel = nextCustomStage || POV_STAGE_LABEL_MAP[nextStage] || nextStage;
+    if (rawNote.length < 2 && nextAction.length < 2 && nextStage === pov.stage && nextCustomStage === (pov.custom_stage || '')) {
+      throw new HttpError(400, 'Isi catatan update PoV, next action, atau ubah stage.');
+    }
+    const note = rawNote || (nextAction ? `Update next action pada stage ${stageLabel}.` : `Stage PoV diperbarui ke ${stageLabel}.`);
     const now = nowIso();
     runInTransaction(db, () => {
-      db.prepare('UPDATE povs SET result_notes = ?, updated_at = ? WHERE id = ?').run(note, now, povId);
+      db.prepare(`
+        INSERT INTO pov_logs (id, pov_id, user_id, author_name, stage_label, note, next_action, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(newId(), povId, user.id, user.name, stageLabel, note, nextAction, now);
+      db.prepare('UPDATE povs SET stage = ?, custom_stage = ?, result_notes = ?, updated_by = ?, updated_at = ? WHERE id = ?')
+        .run(nextStage, nextCustomStage, note, user.id, now, povId);
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'logged', user, summary: `[${stageLabel}] ${note.slice(0, 200)}`, now });
       if (pov.project_id) {
         const proj = db.prepare('SELECT phase, status, progress, next_action FROM projects WHERE id = ?').get(pov.project_id);
         if (proj) {
-          db.prepare('UPDATE projects SET next_action = ?, last_activity_at = ?, updated_at = ? WHERE id = ?')
-            .run(nextAction || proj.next_action, now, now, pov.project_id);
+          db.prepare('UPDATE projects SET next_action = ?, last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?')
+            .run(nextAction || proj.next_action, now, user.id, now, pov.project_id);
           db.prepare(`
-            INSERT INTO project_updates (id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot, created_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
-          `).run(newId(), pov.project_id, user.id, `[${pov.code}] ${note}`, proj.phase, proj.status, proj.progress, now);
+            INSERT INTO project_updates (
+              id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+              stage_label, next_action_snapshot, created_at
+            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+          `).run(newId(), pov.project_id, user.id, `[${pov.code}] ${note}`, proj.phase, proj.status, proj.progress, stageLabel, nextAction, now);
         }
       }
     });

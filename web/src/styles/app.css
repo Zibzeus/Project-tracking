@@ -1242,3 +1242,80 @@ html[data-theme="dark"] .header-logo-wrap {
     font-weight: 600;
   }
 }
+
+.module-pill-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.module-dep-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.module-inspector {
+  margin-top: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+}
+
+.module-inspector-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.module-inspector-deps {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 10px;
+}
+
+.dep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dep-chip:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.dep-chip-ok {
+  border-color: color-mix(in srgb, var(--emerald) 45%, var(--border));
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.dep-chip-missing {
+  border-color: color-mix(in srgb, var(--amber) 50%, var(--border));
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.banner-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
+}

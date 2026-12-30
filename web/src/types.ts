@@ -624,7 +624,34 @@ export interface PovItem {
   criteriaSummary: { passed: number; total: number };
 }
 
-export interface BomSkuItem {
+export interface ProductModuleRef {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+}
+
+export interface ProductModule {
+  id: string;
+  productId: string | null;
+  productName: string | null;
+  vendor: string;
+  code: string;
+  name: string;
+  category: string;
+  description: string;
+  dependencyIds: string[];
+  dependsOn: ProductModuleRef[];
+  requiredBy: ProductModuleRef[];
+  defaultQty: number;
+  defaultTerm: string;
+  defaultNotes: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BomModuleItem {
   sku: string;
   description: string;
   vendor: string;
@@ -633,6 +660,8 @@ export interface BomSkuItem {
   term: string;
   notes: string;
 }
+
+export type BomSkuItem = BomModuleItem;
 
 export interface VmRow {
   name: string;
@@ -738,23 +767,4 @@ export const CRITERIA_STATUS_LABELS: Record<CriteriaStatus, string> = {
   passed: 'Passed',
   failed: 'Failed',
   blocked: 'Blocked',
-};
-
-export const VENDOR_SKU_PRESETS: Record<string, BomSkuItem[]> = {
-  ExtraHop: [
-    { sku: 'EH-RX360-NDR', description: 'Reveal(x) 360 NDR Module', vendor: 'ExtraHop', category: 'NDR', qty: 1, term: '12 bulan', notes: '' },
-    { sku: 'EH-RX360-NPM', description: 'Reveal(x) 360 NPM Module', vendor: 'ExtraHop', category: 'NPM', qty: 1, term: '12 bulan', notes: '' },
-    { sku: 'EH-RX360-IDS', description: 'Reveal(x) 360 IDS Module', vendor: 'ExtraHop', category: 'IDS', qty: 1, term: '12 bulan', notes: '' },
-    { sku: 'EH-EDA-SENSOR', description: 'EDA Sensor (Hardware / Virtual)', vendor: 'ExtraHop', category: 'Sensor', qty: 1, term: '12 bulan', notes: '' },
-    { sku: 'EH-EXA-REC', description: 'Recordstore (EXA / Cloud)', vendor: 'ExtraHop', category: 'Recordstore', qty: 1, term: '12 bulan', notes: '' },
-    { sku: 'EH-FORENSICS', description: 'Packet Forensics / ETA', vendor: 'ExtraHop', category: 'Forensics', qty: 1, term: '12 bulan', notes: '' },
-  ],
-  CrowdStrike: [
-    { sku: 'CS-FALCON-PREV', description: 'Falcon Prevent (NGAV)', vendor: 'CrowdStrike', category: 'Endpoint', qty: 100, term: '12 bulan', notes: 'per endpoint' },
-    { sku: 'CS-FALCON-XDR', description: 'Falcon Insight XDR (EDR)', vendor: 'CrowdStrike', category: 'XDR', qty: 100, term: '12 bulan', notes: 'per endpoint' },
-    { sku: 'CS-FALCON-IDP', description: 'Falcon Identity Protection', vendor: 'CrowdStrike', category: 'Identity', qty: 100, term: '12 bulan', notes: 'per user/identity' },
-    { sku: 'CS-FALCON-CLD', description: 'Falcon Cloud Security', vendor: 'CrowdStrike', category: 'Cloud', qty: 50, term: '12 bulan', notes: 'per workload' },
-    { sku: 'CS-NG-SIEM', description: 'Falcon Next-Gen SIEM (GB/day)', vendor: 'CrowdStrike', category: 'SIEM', qty: 10, term: '12 bulan', notes: 'GB/day ingest' },
-    { sku: 'CS-OVERWATCH', description: 'Falcon OverWatch Managed Hunting', vendor: 'CrowdStrike', category: 'MDR', qty: 100, term: '12 bulan', notes: 'add-on' },
-  ],
 };

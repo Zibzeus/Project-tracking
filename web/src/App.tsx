@@ -46,6 +46,7 @@ import {
   maskCustomerName,
   type PovItem,
   type ProductItem,
+  type ProductModule,
   type Project,
   type ProjectTrack,
   type RequestsResponse,
@@ -90,6 +91,7 @@ export default function App() {
   const [povs, setPovs] = useState<PovItem[]>([]);
   const [demoUnits, setDemoUnits] = useState<DemoUnitsResponse | null>(null);
   const [sizingQuotes, setSizingQuotes] = useState<SizingQuote[]>([]);
+  const [sizingModules, setSizingModules] = useState<ProductModule[]>([]);
   const [showcaseItems, setShowcaseItems] = useState<ShowcaseItem[]>([]);
   const [syncMeetings, setSyncMeetings] = useState<SyncMeeting[]>([]);
 
@@ -142,6 +144,7 @@ export default function App() {
       api.listPovs(signal),
       api.listDemoUnits(signal),
       api.listSizingQuotes(undefined, signal),
+      api.listSizingModules(signal),
       api.listShowcase(signal),
       api.listSyncMeetings(signal),
     ]);
@@ -153,8 +156,9 @@ export default function App() {
     if (results[5].status === 'fulfilled') setPovs(results[5].value.povs);
     if (results[6].status === 'fulfilled') setDemoUnits(results[6].value);
     if (results[7].status === 'fulfilled') setSizingQuotes(results[7].value.quotes);
-    if (results[8].status === 'fulfilled') setShowcaseItems(results[8].value.items);
-    if (results[9].status === 'fulfilled') setSyncMeetings(results[9].value.meetings);
+    if (results[8].status === 'fulfilled') setSizingModules(results[8].value.modules);
+    if (results[9].status === 'fulfilled') setShowcaseItems(results[9].value.items);
+    if (results[10].status === 'fulfilled') setSyncMeetings(results[10].value.meetings);
   }, []);
 
   useEffect(() => {
@@ -253,6 +257,7 @@ export default function App() {
     setPovs([]);
     setDemoUnits(null);
     setSizingQuotes([]);
+    setSizingModules([]);
     setShowcaseItems([]);
     setSyncMeetings([]);
     setSelectedProjectId(null);
@@ -591,8 +596,10 @@ export default function App() {
 
           {page === 'sizing' ? (
             <SizingHubView
+              user={auth.user}
               projects={projects}
               products={products}
+              modules={sizingModules}
               quotes={sizingQuotes}
               onRefresh={() => void refreshAll()}
               onOpenProject={(id) => setSelectedProjectId(id)}

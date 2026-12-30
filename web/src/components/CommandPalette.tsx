@@ -43,7 +43,7 @@ const PAGES: Array<{ key: NavPageKey; label: string; desc: string }> = [
   { key: 'povs', label: 'PoV Tracker', desc: 'Success criteria, expiry lisensi & demo unit sync' },
   { key: 'hardware', label: 'Demo Units', desc: 'Pool unit demo fisik, status & audit log' },
   { key: 'postsales', label: 'Post-Sales', desc: 'Delivery, implementasi, BAST & challenges' },
-  { key: 'sizing', label: 'BOM & VM Sizing', desc: 'SKU builder (CrowdStrike/ExtraHop) & kalkulator VM' },
+  { key: 'sizing', label: 'BOM & VM Sizing', desc: 'Modules builder (ExtraHop/CrowdStrike/dll.) & kalkulator VM' },
   { key: 'showcase', label: 'Content Showcase', desc: 'Dokumen presentasi lokal & link eksternal' },
   { key: 'biweekly', label: 'Biweekly Sync Hub', desc: 'Arsip rapat & impor Monday Take Notes AI' },
   { key: 'workload', label: 'Workload Monitor', desc: 'Skor beban berbobot tiap member & risiko overload' },

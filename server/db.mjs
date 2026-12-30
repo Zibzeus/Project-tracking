@@ -310,10 +310,28 @@ CREATE TABLE IF NOT EXISTS sync_action_items (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS product_modules (
+  id TEXT PRIMARY KEY,
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  vendor TEXT NOT NULL DEFAULT '',
+  code TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  dependencies_json TEXT NOT NULL DEFAULT '[]',
+  default_qty INTEGER NOT NULL DEFAULT 1,
+  default_term TEXT NOT NULL DEFAULT '12 bulan',
+  default_notes TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
 CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_product_modules_product ON product_modules(product_id, sort_order, name);
 `;
 
 const DEFAULT_SETTINGS = [
@@ -432,6 +450,63 @@ export function getDb() {
       insertProd.run('prod-extrahop', 'ExtraHop', 'ExtraHop', 'Network', 'Reveal(x) 360 NDR, NPM, IDS, Forensics, Sensor & Recordstore.', now, now);
     }
     seed.run('starter_products_seeded', '1', now);
+  }
+
+  const seededModRow = db.prepare("SELECT value FROM app_settings WHERE key = 'starter_modules_seeded'").get();
+  if (!seededModRow) {
+    const modCount = db.prepare('SELECT COUNT(*) AS c FROM product_modules').get().c;
+    if (modCount === 0) {
+      const ehId = db.prepare("SELECT id FROM products WHERE id = 'prod-extrahop' OR LOWER(name) = 'extrahop' LIMIT 1").get()?.id || null;
+      const csId = db.prepare("SELECT id FROM products WHERE id = 'prod-crowdstrike' OR LOWER(name) = 'crowdstrike' LIMIT 1").get()?.id || null;
+      const insertMod = db.prepare(`
+        INSERT OR IGNORE INTO product_modules (
+          id, product_id, vendor, code, name, category, description,
+          dependencies_json, default_qty, default_term, default_notes, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const starterModules = [
+        ['mod-eh-sensor', ehId, 'ExtraHop', 'EH-EDA-SENSOR', 'EDA Sensor (Hardware / Virtual)', 'Sensor',
+          'Appliance sensor fisik/virtual yang menangkap & mendekripsi trafik jaringan (TAP/SPAN) sebagai fondasi pengumpulan data ExtraHop.',
+          [], 1, '12 bulan', '', 1],
+        ['mod-eh-ndr', ehId, 'ExtraHop', 'EH-RX360-NDR', 'Reveal(x) 360 NDR', 'NDR',
+          'Deteksi ancaman berbasis AI/ML di trafik east-west & north-south, deteksi lateral movement, dan investigasi insiden jaringan.',
+          ['mod-eh-sensor'], 1, '12 bulan', '', 2],
+        ['mod-eh-npm', ehId, 'ExtraHop', 'EH-RX360-NPM', 'Reveal(x) 360 NPM', 'NPM',
+          'Monitoring performa aplikasi & jaringan secara real-time (latency L2–L7, database, DNS, HTTP) untuk troubleshooting cepat.',
+          ['mod-eh-sensor'], 1, '12 bulan', '', 3],
+        ['mod-eh-ids', ehId, 'ExtraHop', 'EH-RX360-IDS', 'Reveal(x) 360 IDS', 'IDS',
+          'Intrusion Detection System berbasis signature & behavioral di atas trafik yang sudah didekripsi sensor ExtraHop.',
+          ['mod-eh-sensor', 'mod-eh-ndr'], 1, '12 bulan', '', 4],
+        ['mod-eh-rec', ehId, 'ExtraHop', 'EH-EXA-REC', 'Recordstore (EXA / Cloud)', 'Recordstore',
+          'Penyimpanan metadata transaksi jaringan (records) jangka panjang untuk pencarian historis & threat hunting.',
+          ['mod-eh-sensor'], 1, '12 bulan', '', 5],
+        ['mod-eh-forensics', ehId, 'ExtraHop', 'EH-FORENSICS', 'Packet Forensics / ETA', 'Forensics',
+          'Penyimpanan full packet capture (PCAP) berkecepatan tinggi untuk investigasi forensik mendalam & bukti audit.',
+          ['mod-eh-sensor'], 1, '12 bulan', '', 6],
+        ['mod-cs-prev', csId, 'CrowdStrike', 'CS-FALCON-PREV', 'Falcon Prevent (NGAV)', 'Endpoint',
+          'Proteksi Next-Gen Antivirus berbasis AI & behavioral untuk mencegah malware, ransomware, dan eksploitasi di endpoint.',
+          [], 100, '12 bulan', 'per endpoint', 1],
+        ['mod-cs-xdr', csId, 'CrowdStrike', 'CS-FALCON-XDR', 'Falcon Insight XDR (EDR)', 'XDR',
+          'Endpoint Detection & Response dengan visibilitas telemetri real-time, threat graph, dan isolasi host untuk investigasi SOC.',
+          ['mod-cs-prev'], 100, '12 bulan', 'per endpoint', 2],
+        ['mod-cs-idp', csId, 'CrowdStrike', 'CS-FALCON-IDP', 'Falcon Identity Protection', 'Identity',
+          'Deteksi & pencegahan serangan berbasis identitas/Active Directory (credential theft, Pass-the-Hash, MFA bypass) secara real-time.',
+          ['mod-cs-xdr'], 100, '12 bulan', 'per user/identity', 3],
+        ['mod-cs-cld', csId, 'CrowdStrike', 'CS-FALCON-CLD', 'Falcon Cloud Security', 'Cloud',
+          'Proteksi workload cloud (CWPP), container/Kubernetes, serta CSPM untuk mendeteksi misconfiguration AWS/Azure/GCP.',
+          [], 50, '12 bulan', 'per workload', 4],
+        ['mod-cs-siem', csId, 'CrowdStrike', 'CS-NG-SIEM', 'Falcon Next-Gen SIEM', 'SIEM',
+          'Korelasi log multi-sumber (third-party + telemetri Falcon) berkecepatan tinggi dengan retention dan deteksi terpadu.',
+          [], 10, '12 bulan', 'GB/day ingest', 5],
+        ['mod-cs-ow', csId, 'CrowdStrike', 'CS-OVERWATCH', 'Falcon OverWatch Managed Hunting', 'MDR',
+          'Layanan threat hunting proaktif 24/7 oleh tim analis CrowdStrike untuk mendeteksi ancaman tersembunyi di atas telemetri Falcon.',
+          ['mod-cs-xdr'], 100, '12 bulan', 'add-on', 6],
+      ];
+      for (const m of starterModules) {
+        insertMod.run(m[0], m[1], m[2], m[3], m[4], m[5], m[6], JSON.stringify(m[7]), m[8], m[9], m[10], m[11], now, now);
+      }
+    }
+    seed.run('starter_modules_seeded', '1', now);
   }
 
   dbInstance = db;

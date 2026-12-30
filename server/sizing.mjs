@@ -1,4 +1,4 @@
-import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
+import { isAdmin, isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 
@@ -57,7 +57,202 @@ function getQuoteById(db, id) {
   return row ? formatQuoteRow(row) : null;
 }
 
+function parseDepIds(raw) {
+  try {
+    const arr = JSON.parse(raw || '[]');
+    return Array.isArray(arr) ? arr.filter((id) => typeof id === 'string' && id.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function listHydratedModules(db) {
+  const rows = db.prepare(`
+    SELECT m.*, p.name AS product_name, p.vendor AS product_vendor
+    FROM product_modules m
+    LEFT JOIN products p ON p.id = m.product_id
+    ORDER BY COALESCE(p.name, m.vendor) ASC, m.sort_order ASC, m.name ASC
+  `).all();
+
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const requiredByMap = new Map();
+  const parsedDepsMap = new Map();
+
+  for (const r of rows) {
+    const validDeps = [...new Set(parseDepIds(r.dependencies_json))].filter((id) => id !== r.id && byId.has(id));
+    parsedDepsMap.set(r.id, validDeps);
+    for (const depId of validDeps) {
+      if (!requiredByMap.has(depId)) requiredByMap.set(depId, []);
+      requiredByMap.get(depId).push({
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        category: r.category || '',
+      });
+    }
+  }
+
+  return rows.map((r) => {
+    const depIds = parsedDepsMap.get(r.id) || [];
+    return {
+      id: r.id,
+      productId: r.product_id || null,
+      productName: r.product_name || null,
+      vendor: r.vendor || r.product_vendor || r.product_name || '',
+      code: r.code,
+      name: r.name,
+      category: r.category || '',
+      description: r.description || '',
+      dependencyIds: depIds,
+      dependsOn: depIds.map((id) => {
+        const ref = byId.get(id);
+        return { id: ref.id, code: ref.code, name: ref.name, category: ref.category || '' };
+      }),
+      requiredBy: requiredByMap.get(r.id) || [],
+      defaultQty: Math.max(1, Number(r.default_qty) || 1),
+      defaultTerm: r.default_term || '12 bulan',
+      defaultNotes: r.default_notes || '',
+      sortOrder: Number(r.sort_order) || 0,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+}
+
+function sanitizeDependencyIds(db, input, excludeId = null) {
+  if (!Array.isArray(input)) return [];
+  const validRows = db.prepare('SELECT id FROM product_modules').all();
+  const validSet = new Set(validRows.map((r) => r.id));
+  const out = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || id === excludeId || !validSet.has(id) || out.includes(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
 export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
+  if (req.method === 'GET' && pathname === '/api/sizing/modules') {
+    requireAuth(db, req);
+    sendJson(res, 200, { modules: listHydratedModules(db) });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/sizing/modules') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim().toUpperCase().slice(0, 60);
+    const name = String(body.name || '').trim().slice(0, 120);
+    if (code.length < 2) throw new HttpError(400, 'Kode module wajib minimal 2 karakter.');
+    if (name.length < 2) throw new HttpError(400, 'Nama module wajib minimal 2 karakter.');
+    const dup = db.prepare('SELECT id FROM product_modules WHERE LOWER(code) = LOWER(?)').get(code);
+    if (dup) throw new HttpError(409, 'Kode module tersebut sudah digunakan.');
+
+    const productRow = body.productId
+      ? db.prepare('SELECT id, name, vendor FROM products WHERE id = ?').get(String(body.productId))
+      : null;
+    const vendor = String(body.vendor || '').trim().slice(0, 80) || productRow?.vendor || productRow?.name || '';
+    const category = String(body.category || '').trim().slice(0, 60);
+    const description = String(body.description || '').trim().slice(0, 1500);
+    const depIds = sanitizeDependencyIds(db, body.dependencyIds);
+    const defaultQty = Math.max(1, Math.round(Number(body.defaultQty) || 1));
+    const defaultTerm = String(body.defaultTerm || '12 bulan').trim().slice(0, 40) || '12 bulan';
+    const defaultNotes = String(body.defaultNotes || '').trim().slice(0, 200);
+    const sortOrder = Math.round(Number(body.sortOrder) || 0);
+
+    const id = newId();
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO product_modules (
+        id, product_id, vendor, code, name, category, description,
+        dependencies_json, default_qty, default_term, default_notes, sort_order, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, productRow?.id || null, vendor, code, name, category, description,
+      JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, now, now
+    );
+
+    const created = listHydratedModules(db).find((m) => m.id === id);
+    sendJson(res, 201, { module: created });
+    return true;
+  }
+
+  const modMatch = pathname.match(/^\/api\/sizing\/modules\/([^/]+)$/);
+  if (modMatch) {
+    const { user } = requireAuth(db, req);
+    const modId = decodeURIComponent(modMatch[1]);
+    const existing = db.prepare('SELECT * FROM product_modules WHERE id = ?').get(modId);
+    if (!existing) throw new HttpError(404, 'Module tidak ditemukan.');
+
+    if (req.method === 'PATCH') {
+      requireLeaderOrAdmin(user);
+      const body = await readJsonBody(req);
+      const code = body.code !== undefined ? String(body.code || '').trim().toUpperCase().slice(0, 60) : existing.code;
+      const name = body.name !== undefined ? String(body.name || '').trim().slice(0, 120) : existing.name;
+      if (code.length < 2) throw new HttpError(400, 'Kode module wajib minimal 2 karakter.');
+      if (name.length < 2) throw new HttpError(400, 'Nama module wajib minimal 2 karakter.');
+      const dup = db.prepare('SELECT id FROM product_modules WHERE LOWER(code) = LOWER(?) AND id != ?').get(code, modId);
+      if (dup) throw new HttpError(409, 'Kode module tersebut sudah digunakan.');
+
+      let nextProductId = existing.product_id;
+      let productRow = null;
+      if (body.productId !== undefined) {
+        productRow = body.productId
+          ? db.prepare('SELECT id, name, vendor FROM products WHERE id = ?').get(String(body.productId))
+          : null;
+        nextProductId = productRow?.id || null;
+      }
+      const vendor = body.vendor !== undefined
+        ? (String(body.vendor || '').trim().slice(0, 80) || productRow?.vendor || productRow?.name || '')
+        : existing.vendor;
+      const category = body.category !== undefined ? String(body.category || '').trim().slice(0, 60) : existing.category;
+      const description = body.description !== undefined ? String(body.description || '').trim().slice(0, 1500) : existing.description;
+      const depIds = body.dependencyIds !== undefined
+        ? sanitizeDependencyIds(db, body.dependencyIds, modId)
+        : sanitizeDependencyIds(db, parseDepIds(existing.dependencies_json), modId);
+      const defaultQty = body.defaultQty !== undefined ? Math.max(1, Math.round(Number(body.defaultQty) || 1)) : existing.default_qty;
+      const defaultTerm = body.defaultTerm !== undefined ? (String(body.defaultTerm || '12 bulan').trim().slice(0, 40) || '12 bulan') : existing.default_term;
+      const defaultNotes = body.defaultNotes !== undefined ? String(body.defaultNotes || '').trim().slice(0, 200) : existing.default_notes;
+      const sortOrder = body.sortOrder !== undefined ? Math.round(Number(body.sortOrder) || 0) : existing.sort_order;
+      const now = nowIso();
+
+      db.prepare(`
+        UPDATE product_modules
+        SET product_id = ?, vendor = ?, code = ?, name = ?, category = ?, description = ?,
+            dependencies_json = ?, default_qty = ?, default_term = ?, default_notes = ?, sort_order = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        nextProductId, vendor, code, name, category, description,
+        JSON.stringify(depIds), defaultQty, defaultTerm, defaultNotes, sortOrder, now, modId
+      );
+
+      const updated = listHydratedModules(db).find((m) => m.id === modId);
+      sendJson(res, 200, { module: updated });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      requireLeaderOrAdmin(user);
+      const now = nowIso();
+      runInTransaction(db, () => {
+        db.prepare('DELETE FROM product_modules WHERE id = ?').run(modId);
+        const others = db.prepare('SELECT id, dependencies_json FROM product_modules').all();
+        const upd = db.prepare('UPDATE product_modules SET dependencies_json = ?, updated_at = ? WHERE id = ?');
+        for (const o of others) {
+          const deps = parseDepIds(o.dependencies_json);
+          if (deps.includes(modId)) {
+            upd.run(JSON.stringify(deps.filter((d) => d !== modId)), now, o.id);
+          }
+        }
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/sizing') {
     requireAuth(db, req);
     const projectId = searchParams.get('projectId') || '';

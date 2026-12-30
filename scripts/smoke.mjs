@@ -656,7 +656,73 @@ try {
   const quotesCheck = await apiJson(`/api/sizing?projectId=${projectId}`, { token: rinaToken });
   assert.equal(quotesCheck.data.quotes.filter((q) => q.isPrimary).length, 1);
   assert.equal(quotesCheck.data.quotes.find((q) => q.isPrimary).id, q2.data.quote.id);
-  pass('BOM SKU & VM Sizing versioning + Primary switch verified');
+  pass('BOM Modules & VM Sizing versioning + Primary switch verified');
+
+  // Product Modules catalog seed, RBAC, dependency hydration & dangling cleanup
+  const initMods = await apiJson('/api/sizing/modules', { token: rinaToken });
+  assert.equal(initMods.status, 200);
+  assert.ok(initMods.data.modules.length >= 12);
+  const ehNdr = initMods.data.modules.find((m) => m.code === 'EH-RX360-NDR');
+  const ehSensor = initMods.data.modules.find((m) => m.code === 'EH-EDA-SENSOR');
+  assert.ok(ehNdr && ehNdr.description.length > 20);
+  assert.ok(ehSensor && ehNdr.dependsOn.some((d) => d.id === ehSensor.id));
+  assert.ok(ehSensor.requiredBy.some((r) => r.id === ehNdr.id));
+
+  const seCreateMod = await apiJson('/api/sizing/modules', {
+    method: 'POST',
+    token: rinaToken,
+    body: { code: 'TEST-MOD-NO', name: 'Blocked Module' },
+  });
+  assert.equal(seCreateMod.status, 403);
+
+  const modA = await apiJson('/api/sizing/modules', {
+    method: 'POST',
+    token: leaderToken,
+    body: {
+      productId: 'prod-extrahop',
+      code: 'EH-TEST-BASE',
+      name: 'Test Base Module',
+      category: 'Test',
+      description: 'Module dasar untuk uji relasi.',
+      defaultQty: 2,
+    },
+  });
+  assert.equal(modA.status, 201);
+
+  const modB = await apiJson('/api/sizing/modules', {
+    method: 'POST',
+    token: leaderToken,
+    body: {
+      productId: 'prod-extrahop',
+      code: 'EH-TEST-ADDON',
+      name: 'Test Add-On Module',
+      category: 'Test',
+      description: 'Awal',
+      dependencyIds: [modA.data.module.id],
+    },
+  });
+  assert.equal(modB.status, 201);
+  assert.ok(modB.data.module.dependsOn.some((d) => d.id === modA.data.module.id));
+
+  const modBPatched = await apiJson(`/api/sizing/modules/${modB.data.module.id}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { description: 'Deskripsi terbarui untuk tim.' },
+  });
+  assert.equal(modBPatched.status, 200);
+  assert.equal(modBPatched.data.module.description, 'Deskripsi terbarui untuk tim.');
+
+  const delModA = await apiJson(`/api/sizing/modules/${modA.data.module.id}`, {
+    method: 'DELETE',
+    token: leaderToken,
+  });
+  assert.equal(delModA.status, 200);
+  const afterDelMods = await apiJson('/api/sizing/modules', { token: leaderToken });
+  const modBAfter = afterDelMods.data.modules.find((m) => m.id === modB.data.module.id);
+  assert.equal(modBAfter.dependencyIds.length, 0);
+  assert.equal(modBAfter.dependsOn.length, 0);
+  await apiJson(`/api/sizing/modules/${modB.data.module.id}`, { method: 'DELETE', token: leaderToken });
+  pass('Editable Product Modules catalog, RBAC, dependency hydration & delete cleanup verified');
 
   // Content Showcase link SSRF check + chunked file upload + HTML forced attachment
   const scSsrf = await apiJson('/api/showcase/link', {

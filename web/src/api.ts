@@ -6,6 +6,7 @@ import type {
   DashboardAiResponse,
   DocCategory,
   ProductItem,
+  ProductModule,
   Project,
   ProjectDetail,
   ProjectDocument,
@@ -28,7 +29,7 @@ import type {
   SyncMeeting,
   TeamRequestItem,
   User,
-  BomSkuItem,
+  BomModuleItem,
   VmSpecs,
   UserRole,
   WorkloadResponse,
@@ -461,6 +462,40 @@ export const api = {
   logPovUpdate: (povId: string, payload: { note: string; nextAction?: string }) =>
     request<{ pov: PovItem; syncedToProject: boolean }>(`/api/povs/${encodeURIComponent(povId)}/log`, { method: 'POST', body: JSON.stringify(payload) }),
 
+  listSizingModules: (signal?: AbortSignal) =>
+    request<{ modules: ProductModule[] }>('/api/sizing/modules', { signal }),
+  createSizingModule: (payload: {
+    productId?: string | null;
+    vendor?: string;
+    code: string;
+    name: string;
+    category?: string;
+    description?: string;
+    dependencyIds?: string[];
+    defaultQty?: number;
+    defaultTerm?: string;
+    defaultNotes?: string;
+    sortOrder?: number;
+  }) => request<{ module: ProductModule }>('/api/sizing/modules', { method: 'POST', body: JSON.stringify(payload) }),
+  updateSizingModule: (
+    id: string,
+    payload: Partial<{
+      productId: string | null;
+      vendor: string;
+      code: string;
+      name: string;
+      category: string;
+      description: string;
+      dependencyIds: string[];
+      defaultQty: number;
+      defaultTerm: string;
+      defaultNotes: string;
+      sortOrder: number;
+    }>
+  ) => request<{ module: ProductModule }>(`/api/sizing/modules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteSizingModule: (id: string) =>
+    request<{ ok: boolean }>(`/api/sizing/modules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   listSizingQuotes: (projectId?: string, signal?: AbortSignal) =>
     request<{ quotes: SizingQuote[] }>(`/api/sizing${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, { signal }),
   createSizingQuote: (payload: {
@@ -469,7 +504,7 @@ export const api = {
     title: string;
     quoteType: QuoteType;
     isPrimary?: boolean;
-    bomItems: BomSkuItem[];
+    bomItems: BomModuleItem[];
     vmSpecs: VmSpecs;
     notes?: string;
   }) => request<{ quote: SizingQuote }>('/api/sizing', { method: 'POST', body: JSON.stringify(payload) }),

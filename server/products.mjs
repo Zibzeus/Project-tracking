@@ -1,0 +1,224 @@
+import { requireAuth, requireLeaderOrAdmin } from './auth.mjs';
+import { runInTransaction } from './db.mjs';
+import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+import { computeDaysIdle, computeTeamWorkload } from './workload.mjs';
+
+const VALID_PROFICIENCIES = ['primary', 'secondary'];
+
+function listHydratedProducts(db) {
+  const workload = computeTeamWorkload(db);
+  const loadByUser = new Map(workload.members.map((m) => [m.userId, m]));
+
+  const products = db.prepare(`
+    SELECT * FROM products ORDER BY is_active DESC, category ASC, name ASC
+  `).all();
+
+  const specialistRows = db.prepare(`
+    SELECT up.product_id, up.user_id, up.proficiency,
+           u.name, u.email, u.role, u.is_active, u.max_load_capacity
+    FROM user_products up
+    JOIN users u ON u.id = up.user_id
+    WHERE u.is_active = 1
+    ORDER BY up.proficiency = 'primary' DESC, u.name ASC
+  `).all();
+
+  const projectRows = db.prepare(`
+    SELECT pp.product_id,
+           p.id, p.code, p.title, p.client_name, p.partner_name, p.track, p.stage,
+           p.status, p.priority, p.progress, p.target_date, p.no_current_activity,
+           p.last_activity_at, p.updated_at
+    FROM project_products pp
+    JOIN projects p ON p.id = pp.project_id
+    ORDER BY p.status IN ('done', 'cancelled') ASC, p.updated_at DESC
+  `).all();
+
+  const memberRows = db.prepare(`
+    SELECT pm.project_id, pm.user_id, pm.assignment_role, u.name
+    FROM project_members pm
+    JOIN users u ON u.id = pm.user_id
+    ORDER BY pm.assignment_role = 'pic' DESC, u.name ASC
+  `).all();
+
+  const projectMembersMap = new Map();
+  for (const m of memberRows) {
+    if (!projectMembersMap.has(m.project_id)) projectMembersMap.set(m.project_id, []);
+    projectMembersMap.get(m.project_id).push({
+      userId: m.user_id,
+      name: m.name,
+      assignmentRole: m.assignment_role,
+    });
+  }
+
+  const specialistMap = new Map();
+  for (const s of specialistRows) {
+    if (!specialistMap.has(s.product_id)) specialistMap.set(s.product_id, []);
+    const wl = loadByUser.get(s.user_id);
+    specialistMap.get(s.product_id).push({
+      userId: s.user_id,
+      name: s.name,
+      email: s.email,
+      role: s.role,
+      proficiency: s.proficiency,
+      totalLoad: wl?.totalLoad ?? 0,
+      maxLoadCapacity: wl?.maxLoadCapacity ?? Number(s.max_load_capacity || 5.0),
+      utilizationPct: wl?.utilizationPct ?? 0,
+      loadLevel: wl?.loadLevel ?? 'light',
+    });
+  }
+
+  const projectMap = new Map();
+  for (const p of projectRows) {
+    if (!projectMap.has(p.product_id)) projectMap.set(p.product_id, []);
+    projectMap.get(p.product_id).push({
+      id: p.id,
+      code: p.code,
+      title: p.title,
+      clientName: p.client_name,
+      partnerName: p.partner_name || '',
+      track: p.track,
+      stage: p.stage,
+      status: p.status,
+      priority: p.priority,
+      progress: Number(p.progress),
+      targetDate: p.target_date,
+      noCurrentActivity: Boolean(p.no_current_activity),
+      daysIdle: computeDaysIdle(p.last_activity_at || p.updated_at),
+      members: projectMembersMap.get(p.id) || [],
+    });
+  }
+
+  return products.map((prod) => {
+    const specialists = specialistMap.get(prod.id) || [];
+    const projects = projectMap.get(prod.id) || [];
+    const activeProjects = projects.filter((p) => !['done', 'cancelled'].includes(p.status) && p.stage !== 'lost_dropped');
+    const presalesCount = activeProjects.filter((p) => p.track === 'presales').length;
+    const postsalesCount = activeProjects.filter((p) => p.track === 'postsales').length;
+
+    let coverageRisk = 'healthy';
+    if (specialists.length === 0) {
+      coverageRisk = 'no_se';
+    } else if (specialists.length === 1) {
+      coverageRisk = 'single_se';
+    } else if (specialists.every((s) => s.loadLevel === 'high' || s.loadLevel === 'overload')) {
+      coverageRisk = 'all_busy';
+    }
+
+    return {
+      id: prod.id,
+      name: prod.name,
+      vendor: prod.vendor,
+      category: prod.category,
+      description: prod.description,
+      isActive: Boolean(prod.is_active),
+      createdAt: prod.created_at,
+      updatedAt: prod.updated_at,
+      specialists,
+      projects,
+      activeProjectCount: activeProjects.length,
+      presalesCount,
+      postsalesCount,
+      coverageRisk,
+    };
+  });
+}
+
+function replaceSpecialists(db, productId, specialistsInput, now) {
+  db.prepare('DELETE FROM user_products WHERE product_id = ?').run(productId);
+  const insert = db.prepare(`
+    INSERT OR REPLACE INTO user_products (user_id, product_id, proficiency, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
+  for (const item of specialistsInput) {
+    if (!item || typeof item.userId !== 'string') continue;
+    const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(item.userId);
+    if (!exists) continue;
+    const prof = VALID_PROFICIENCIES.includes(item.proficiency) ? item.proficiency : 'primary';
+    insert.run(item.userId, productId, prof, now);
+  }
+}
+
+export async function handleProductRoutes(db, req, res, pathname) {
+  if (req.method === 'GET' && pathname === '/api/products') {
+    requireAuth(db, req);
+    sendJson(res, 200, { products: listHydratedProducts(db) });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/products') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const body = await readJsonBody(req);
+    const name = String(body.name || '').trim();
+    if (name.length < 2 || name.length > 100) {
+      throw new HttpError(400, 'Nama produk wajib 2–100 karakter.');
+    }
+    const vendor = String(body.vendor || '').trim().slice(0, 80);
+    const category = String(body.category || 'Lainnya').trim().slice(0, 60) || 'Lainnya';
+    const description = String(body.description || '').trim().slice(0, 1000);
+    const dup = db.prepare('SELECT id FROM products WHERE LOWER(name) = LOWER(?)').get(name);
+    if (dup) throw new HttpError(409, 'Nama produk tersebut sudah ada.');
+
+    const id = newId();
+    const now = nowIso();
+    runInTransaction(db, () => {
+      db.prepare(`
+        INSERT INTO products (id, name, vendor, category, description, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(id, name, vendor, category, description, now, now);
+      if (Array.isArray(body.specialists)) {
+        replaceSpecialists(db, id, body.specialists, now);
+      }
+    });
+
+    const created = listHydratedProducts(db).find((p) => p.id === id);
+    sendJson(res, 201, { product: created });
+    return true;
+  }
+
+  const productMatch = pathname.match(/^\/api\/products\/([^/]+)$/);
+  if (productMatch) {
+    const { user } = requireAuth(db, req);
+    const productId = decodeURIComponent(productMatch[1]);
+    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+    if (!existing) throw new HttpError(404, 'Produk tidak ditemukan.');
+
+    if (req.method === 'PATCH') {
+      requireLeaderOrAdmin(user);
+      const body = await readJsonBody(req);
+      const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+      if (name.length < 2 || name.length > 100) {
+        throw new HttpError(400, 'Nama produk wajib 2–100 karakter.');
+      }
+      const dup = db.prepare('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND id != ?').get(name, productId);
+      if (dup) throw new HttpError(409, 'Nama produk tersebut sudah dipakai.');
+      const vendor = body.vendor !== undefined ? String(body.vendor).trim().slice(0, 80) : existing.vendor;
+      const category = body.category !== undefined ? (String(body.category).trim().slice(0, 60) || 'Lainnya') : existing.category;
+      const description = body.description !== undefined ? String(body.description).trim().slice(0, 1000) : existing.description;
+      const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+      const now = nowIso();
+
+      runInTransaction(db, () => {
+        db.prepare(`
+          UPDATE products SET name = ?, vendor = ?, category = ?, description = ?, is_active = ?, updated_at = ?
+          WHERE id = ?
+        `).run(name, vendor, category, description, isActive, now, productId);
+        if (Array.isArray(body.specialists)) {
+          replaceSpecialists(db, productId, body.specialists, now);
+        }
+      });
+
+      const updated = listHydratedProducts(db).find((p) => p.id === productId);
+      sendJson(res, 200, { product: updated });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      requireLeaderOrAdmin(user);
+      db.prepare('DELETE FROM products WHERE id = ?').run(productId);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
+  return false;
+}

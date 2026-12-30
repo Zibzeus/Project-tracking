@@ -1,0 +1,7 @@
+name = "it-project-tracker"
+pages_build_output_dir = "web/dist"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Set URL backend lokal yang sudah diekspos lewat Cloudflare Tunnel, contoh: https://api-pm.domainanda.com
+VITE_API_BASE_URL = ""

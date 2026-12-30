@@ -1,0 +1,579 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'it-pm-smoke-'));
+const PORT = 3491;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+function startServer() {
+  return spawn(process.execPath, [path.join(ROOT, 'server', 'index.mjs')], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(PORT),
+      DATA_DIR: TMP_DATA,
+      CORS_ORIGINS: 'https://allowed.example.com',
+      CF_ACCOUNT_ID: '',
+      CF_API_TOKEN: '',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+async function waitForHealth(timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${BASE}/api/health`);
+      if (res.ok) return await res.json();
+    } catch {
+      // Server still starting.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error('Server health check timed out.');
+}
+
+async function stopServer(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise((resolve) => {
+    proc.once('exit', resolve);
+    proc.kill('SIGTERM');
+    setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }, 3000).unref();
+  });
+}
+
+async function apiJson(urlPath, { method = 'GET', token = null, body = undefined } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${BASE}${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, headers: res.headers, data };
+}
+
+function pass(label) {
+  process.stdout.write(`PASS: ${label}\n`);
+}
+
+let serverProc = null;
+
+try {
+  serverProc = startServer();
+  const health = await waitForHealth();
+  assert.equal(health.ok, true);
+  assert.equal(health.db, 'ok');
+  pass('GET /api/health returns 200 ok');
+
+  const statusBefore = await apiJson('/api/auth/status');
+  assert.equal(statusBefore.status, 200);
+  assert.equal(statusBefore.data.needsSetup, true);
+  pass('First-run needsSetup is true');
+
+  const setup = await apiJson('/api/auth/setup', {
+    method: 'POST',
+    body: { name: 'Andi Manager', email: 'manager@kantor.local', password: 'Password123!' },
+  });
+  assert.equal(setup.status, 201);
+  assert.equal(setup.data.user.role, 'administrator');
+  assert.equal(setup.data.user.secondaryRole, 'leader_team');
+  const managerToken = setup.data.token;
+  pass('POST /api/auth/setup creates initial Administrator + Leader Team (dual-role)');
+
+  const setupAgain = await apiJson('/api/auth/setup', {
+    method: 'POST',
+    body: { name: 'Dup Manager', email: 'dup@kantor.local', password: 'Password123!' },
+  });
+  assert.equal(setupAgain.status, 409);
+  pass('Second setup call blocked with 409');
+
+  const shortPwd = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Short', email: 'short@kantor.local', role: 'presales', password: '123' },
+  });
+  assert.equal(shortPwd.status, 400);
+
+  const badRole = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Bad', email: 'bad@kantor.local', role: 'superadmin', password: 'Password123!' },
+  });
+  assert.equal(badRole.status, 400);
+  pass('Invalid user inputs rejected with 400');
+
+  const presales = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Rina Presales', email: 'rina@kantor.local', role: 'presales', password: 'Password123!' },
+  });
+  const postsales = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Bima Postsales', email: 'bima@kantor.local', role: 'postsales', password: 'Password123!' },
+  });
+  const hybrid = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Dodi Hybrid', email: 'dodi@kantor.local', role: 'hybrid_se', password: 'Password123!' },
+  });
+  const outsider = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Sari Other', email: 'sari@kantor.local', role: 'presales', password: 'Password123!' },
+  });
+  assert.equal(presales.status, 201);
+  assert.equal(postsales.status, 201);
+  assert.equal(hybrid.status, 201);
+  assert.equal(outsider.status, 201);
+
+  const dupEmail = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Rina Dup', email: 'rina@kantor.local', role: 'presales', password: 'Password123!' },
+  });
+  assert.equal(dupEmail.status, 409);
+  pass('Manager created team members and duplicate email returned 409');
+
+  const loginRina = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'rina@kantor.local', password: 'Password123!' },
+  });
+  const loginBima = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'bima@kantor.local', password: 'Password123!' },
+  });
+  const loginSari = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'sari@kantor.local', password: 'Password123!' },
+  });
+  const rinaToken = loginRina.data.token;
+  const bimaToken = loginBima.data.token;
+  const sariToken = loginSari.data.token;
+
+  const created = await apiJson('/api/projects', {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      title: 'Implementasi SD-WAN Cabang',
+      clientName: 'PT Maju Bersama',
+      description: 'Rollout 12 cabang',
+      phase: 'presales',
+      status: 'in_progress',
+      priority: 'high',
+      progress: 15,
+      targetDate: '2027-01-10',
+    },
+  });
+  assert.equal(created.status, 201);
+  const projectId = created.data.project.id;
+  const projectCode = created.data.project.code;
+  assert.equal(created.data.project.myAssignmentRole, 'pic');
+  pass('Presales created project and became PIC');
+
+  const forbiddenEdit = await apiJson(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    token: sariToken,
+    body: { title: 'Unauthorized Edit' },
+  });
+  assert.equal(forbiddenEdit.status, 403);
+
+  const forbiddenDelete = await apiJson(`/api/projects/${projectId}`, {
+    method: 'DELETE',
+    token: rinaToken,
+  });
+  assert.equal(forbiddenDelete.status, 403);
+  pass('RBAC blocked non-member edit (403) and non-manager delete (403)');
+
+  const assignSub = await apiJson(`/api/projects/${projectId}/members`, {
+    method: 'POST',
+    token: bimaToken,
+    body: { userId: postsales.data.user.id, assignmentRole: 'sub_pic' },
+  });
+  assert.equal(assignSub.status, 200);
+  const assignPic = await apiJson(`/api/projects/${projectId}/members`, {
+    method: 'POST',
+    token: bimaToken,
+    body: { userId: hybrid.data.user.id, assignmentRole: 'pic' },
+  });
+  assert.equal(assignPic.status, 200);
+
+  const bimaMine = await apiJson('/api/projects?scope=mine', { token: bimaToken });
+  assert.equal(bimaMine.data.projects.length, 1);
+  assert.equal(bimaMine.data.projects[0].myAssignmentRole, 'sub_pic');
+  pass('Manual PIC/Sub-PIC assignment works and appears in Project Saya');
+
+  const updateRes = await apiJson(`/api/projects/${projectId}/updates`, {
+    method: 'POST',
+    token: bimaToken,
+    body: { note: 'Menunggu approval topologi dari client.', isBlocker: true, progress: 35 },
+  });
+  assert.equal(updateRes.status, 201);
+  assert.equal(updateRes.data.project.status, 'blocked');
+  assert.equal(updateRes.data.project.progress, 35);
+  pass('Sub-PIC posted progress & blocker update');
+
+  // Multi-chunk upload verification (3 chunks, byte-exact SHA-256)
+  const payload = crypto.randomBytes(650 * 1024 + 123);
+  const expectedHash = crypto.createHash('sha256').update(payload).digest('hex');
+  const chunkSize = 256 * 1024;
+  const totalChunks = Math.ceil(payload.length / chunkSize);
+  assert.equal(totalChunks, 3);
+
+  const init = await apiJson(`/api/projects/${projectId}/documents/init`, {
+    method: 'POST',
+    token: bimaToken,
+    body: {
+      fileName: 'topologi-test.svg',
+      category: 'topologi',
+      versionNote: 'v1.0',
+      mimeType: 'image/svg+xml',
+      totalSize: payload.length,
+      totalChunks,
+    },
+  });
+  assert.equal(init.status, 201);
+  const uploadId = init.data.uploadId;
+
+  for (let i = 0; i < totalChunks; i += 1) {
+    const slice = payload.subarray(i * chunkSize, Math.min(payload.length, (i + 1) * chunkSize));
+    const chunkRes = await fetch(`${BASE}/api/projects/${projectId}/documents/chunk/${uploadId}/${i}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${bimaToken}`,
+        'Content-Type': 'application/octet-stream',
+      },
+      body: slice,
+    });
+    assert.equal(chunkRes.status, 200);
+  }
+
+  const complete = await apiJson(`/api/projects/${projectId}/documents/complete/${uploadId}`, {
+    method: 'POST',
+    token: bimaToken,
+  });
+  assert.equal(complete.status, 201);
+  const docId = complete.data.document.id;
+  assert.equal(complete.data.document.sizeBytes, payload.length);
+
+  const dlRes = await fetch(`${BASE}/api/documents/${docId}/download?inline=1`, {
+    headers: { Authorization: `Bearer ${bimaToken}` },
+  });
+  assert.equal(dlRes.status, 200);
+  assert.match(dlRes.headers.get('content-disposition') || '', /^attachment;/i);
+  const downloadedBuf = Buffer.from(await dlRes.arrayBuffer());
+  assert.equal(crypto.createHash('sha256').update(downloadedBuf).digest('hex'), expectedHash);
+  pass('3-chunk upload completed, SHA-256 matched, SVG forced to attachment');
+
+  // AI Daily Advisor + Monday Take Notes + checklist toggle
+  const dailyRes = await apiJson('/api/ai/generate', {
+    method: 'POST',
+    token: bimaToken,
+    body: { kind: 'daily_personal' },
+  });
+  assert.equal(dailyRes.status, 200);
+  assert.equal(dailyRes.data.briefing.providerUsed, 'local_summary');
+  assert.ok(dailyRes.data.briefing.items.length >= 1);
+
+  const mondayRes = await apiJson('/api/ai/generate', {
+    method: 'POST',
+    token: managerToken,
+    body: { kind: 'monday_weekly' },
+  });
+  assert.equal(mondayRes.status, 200);
+  const firstItem = mondayRes.data.briefing.items[0];
+  const toggleRes = await apiJson(`/api/ai/briefings/${mondayRes.data.briefing.id}/items/${firstItem.id}`, {
+    method: 'PATCH',
+    token: managerToken,
+    body: { done: true },
+  });
+  assert.equal(toggleRes.status, 200);
+  assert.equal(toggleRes.data.briefing.items[0].done, true);
+  pass('AI Daily Advisor & Monday Take Notes generated and checklist persisted');
+
+  // Settings secrets masking + blank secret preservation + SSRF guard
+  const ssrfRes = await apiJson('/api/settings', {
+    method: 'PUT',
+    token: managerToken,
+    body: { webhookUrl: 'http://169.254.169.254/latest/meta-data/' },
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const saveSecret = await apiJson('/api/settings', {
+    method: 'PUT',
+    token: managerToken,
+    body: {
+      aiProvider: 'cloudflare',
+      cfAccountId: 'acct-demo-123',
+      cfApiToken: 'super-secret-token-9999',
+    },
+  });
+  assert.equal(saveSecret.status, 200);
+  assert.equal(saveSecret.data.hasCfApiToken, true);
+  assert.equal(saveSecret.data.cfApiTokenMasked, '****9999');
+  assert.ok(!JSON.stringify(saveSecret.data).includes('super-secret-token-9999'));
+
+  const preserveSecret = await apiJson('/api/settings', {
+    method: 'PUT',
+    token: managerToken,
+    body: { cfAccountId: 'acct-demo-456', cfApiToken: '' },
+  });
+  assert.equal(preserveSecret.status, 200);
+  assert.equal(preserveSecret.data.cfAccountId, 'acct-demo-456');
+  assert.equal(preserveSecret.data.cfApiTokenMasked, '****9999');
+  pass('SSRF metadata URL blocked (400), secret masked & blank write preserved existing secret');
+
+  // Restart persistence test
+  await stopServer(serverProc);
+  serverProc = startServer();
+  await waitForHealth();
+
+  const afterRestartProject = await apiJson(`/api/projects/${projectId}`, { token: managerToken });
+  assert.equal(afterRestartProject.status, 200);
+  assert.equal(afterRestartProject.data.project.code, projectCode);
+  assert.equal(afterRestartProject.data.project.members.length, 3);
+  assert.equal(afterRestartProject.data.documents.length, 1);
+
+  const afterRestartAi = await apiJson('/api/ai/dashboard', { token: managerToken });
+  assert.equal(afterRestartAi.status, 200);
+  assert.equal(afterRestartAi.data.mondayWeekly.items[0].done, true);
+
+  const afterRestartSettings = await apiJson('/api/settings', { token: managerToken });
+  assert.equal(afterRestartSettings.data.cfAccountId, 'acct-demo-456');
+  assert.equal(afterRestartSettings.data.cfApiTokenMasked, '****9999');
+  pass('Restart persistence verified for DB, members, docs, AI checklist, and settings');
+
+  // Document delete unlinks physical file
+  const delDoc = await apiJson(`/api/documents/${docId}`, { method: 'DELETE', token: bimaToken });
+  assert.equal(delDoc.status, 200);
+  const projectUploadDir = path.join(TMP_DATA, 'uploads', projectId);
+  assert.equal(fs.readdirSync(projectUploadDir).length, 0);
+  pass('Document deletion removed DB row and physical file');
+
+  // Product Hub CRUD + SE mapping + Project linking + coverage risk
+  const prodRes = await apiJson('/api/products', {
+    method: 'POST',
+    token: managerToken,
+    body: {
+      name: 'Vectra NDR',
+      vendor: 'Vectra AI',
+      category: 'Security',
+      description: 'Network Detection & Response',
+      specialists: [{ userId: presales.data.user.id, proficiency: 'primary' }],
+    },
+  });
+  assert.equal(prodRes.status, 201);
+  const productId = prodRes.data.product.id;
+  assert.equal(prodRes.data.product.coverageRisk, 'single_se');
+
+  const prodNonMgr = await apiJson('/api/products', {
+    method: 'POST',
+    token: rinaToken,
+    body: { name: 'Forbidden Prod', vendor: 'X', category: 'Security' },
+  });
+  assert.equal(prodNonMgr.status, 403);
+
+  const projLink = await apiJson(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: {
+      partnerName: 'PT Partner Hebat',
+      nextAction: 'Kirim BoQ final',
+      productIds: [productId],
+      priority: 'critical',
+    },
+  });
+  assert.equal(projLink.status, 200);
+  assert.equal(projLink.data.project.partnerName, 'PT Partner Hebat');
+  assert.equal(projLink.data.project.products.length, 1);
+
+  // Touch (No change) stamp
+  const touchRes = await apiJson(`/api/projects/${projectId}/touch`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { silent: true },
+  });
+  assert.equal(touchRes.status, 200);
+  assert.equal(touchRes.data.project.daysIdle, 0);
+  pass('Product Hub CRUD, SE coverageRisk=single_se, multi-product link & touch verified');
+
+  // Weighted workload verification: Rina PIC (1.0) * critical (1.5) = 1.5; Bima Sub-PIC (0.5) * critical (1.5) = 0.75
+  await apiJson(`/api/users/${presales.data.user.id}`, {
+    method: 'PATCH',
+    token: managerToken,
+    body: { maxLoadCapacity: 1.0 },
+  });
+  const wl = await apiJson('/api/workload', { token: managerToken });
+  assert.equal(wl.status, 200);
+  const rinaWl = wl.data.members.find((m) => m.userId === presales.data.user.id);
+  const bimaWl = wl.data.members.find((m) => m.userId === postsales.data.user.id);
+  assert.equal(rinaWl.totalLoad, 1.5);
+  assert.equal(rinaWl.loadLevel, 'overload');
+  assert.equal(bimaWl.totalLoad, 0.75);
+  assert.equal(bimaWl.loadLevel, 'light');
+
+  // Verify no_current_activity excludes project from workload
+  await apiJson(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { noCurrentActivity: true },
+  });
+  const wlAfterPause = await apiJson('/api/workload', { token: managerToken });
+  const rinaAfterPause = wlAfterPause.data.members.find((m) => m.userId === presales.data.user.id);
+  assert.equal(rinaAfterPause.totalLoad, 0);
+  await apiJson(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { noCurrentActivity: false },
+  });
+  pass('Weighted workload math (PIC 1.0 / Sub-PIC 0.5 x priority, overload, no_current_activity) verified');
+
+  // Handover Presales -> Post-Sales preserving members, products & updates
+  const handover = await apiJson(`/api/projects/${projectId}/handover`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { note: 'PO terbit, handover ke implementation.' },
+  });
+  assert.equal(handover.status, 200);
+  assert.equal(handover.data.project.track, 'postsales');
+  assert.equal(handover.data.project.stage, 'kickoff_handover');
+  assert.equal(handover.data.project.members.length, 3);
+  assert.equal(handover.data.project.products.length, 1);
+
+  const wlAfterHandover = await apiJson('/api/workload', { token: managerToken });
+  const rinaPost = wlAfterHandover.data.members.find((m) => m.userId === presales.data.user.id);
+  assert.equal(rinaPost.postsalesCount, 1);
+  assert.equal(rinaPost.presalesCount, 0);
+  pass('Presales -> Post-Sales handover preserved members, products & switched workload bucket');
+
+  // Leader Team role permissions check
+  const leaderRes = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Fajar Leader', email: 'fajar@kantor.local', role: 'leader_team', password: 'Password123!' },
+  });
+  assert.equal(leaderRes.status, 201);
+  assert.equal(leaderRes.data.user.role, 'leader_team');
+  const leaderLogin = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'fajar@kantor.local', password: 'Password123!' },
+  });
+  const leaderToken = leaderLogin.data.token;
+
+  const leaderProd = await apiJson('/api/products', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'FortiGate', vendor: 'Fortinet', category: 'Security' },
+  });
+  assert.equal(leaderProd.status, 201);
+  const leaderAi = await apiJson('/api/ai/generate', {
+    method: 'POST',
+    token: leaderToken,
+    body: { kind: 'daily_manager' },
+  });
+  assert.equal(leaderAi.status, 200);
+  const leaderCap = await apiJson(`/api/users/${presales.data.user.id}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { maxLoadCapacity: 6.0 },
+  });
+  assert.equal(leaderCap.status, 200);
+
+  const leaderDelProj = await apiJson(`/api/projects/${projectId}`, { method: 'DELETE', token: leaderToken });
+  assert.equal(leaderDelProj.status, 403);
+  const leaderPutSettings = await apiJson('/api/settings', { method: 'PUT', token: leaderToken, body: { dailyHour: '08:00' } });
+  assert.equal(leaderPutSettings.status, 403);
+  const leaderCreateUser = await apiJson('/api/users', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'Blocked', email: 'blocked@kantor.local', role: 'presales', password: 'Password123!' },
+  });
+  assert.equal(leaderCreateUser.status, 403);
+  const leaderEditAdmin = await apiJson(`/api/users/${setup.data.user.id}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { maxLoadCapacity: 10 },
+  });
+  assert.equal(leaderEditAdmin.status, 403);
+  const leaderEditRole = await apiJson(`/api/users/${presales.data.user.id}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { role: 'administrator' },
+  });
+  assert.equal(leaderEditRole.status, 403);
+  pass('Leader Team RBAC verified (allowed operational lead, blocked admin-only actions)');
+
+  // Team Request + 2x2 Priority Matrix verification
+  const reqQ1 = await apiJson('/api/requests', {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      title: 'Butuh backup SE PoV mendesak',
+      description: 'Bentrok jadwal demo di dua client.',
+      category: 'resource_backup',
+      urgency: 'high',
+      impact: 'high',
+      projectId,
+      productId,
+    },
+  });
+  assert.equal(reqQ1.status, 201);
+  assert.equal(reqQ1.data.request.quadrant, 'Q1');
+
+  const reqQ4 = await apiJson('/api/requests', {
+    method: 'POST',
+    token: bimaToken,
+    body: {
+      title: 'Rapikan template slide opsional',
+      category: 'lainnya',
+      urgency: 'low',
+      impact: 'low',
+    },
+  });
+  assert.equal(reqQ4.status, 201);
+  assert.equal(reqQ4.data.request.quadrant, 'Q4');
+
+  const nonLeadTriage = await apiJson(`/api/requests/${reqQ1.data.request.id}`, {
+    method: 'PATCH',
+    token: bimaToken,
+    body: { status: 'done', leaderResponse: 'Hack' },
+  });
+  assert.equal(nonLeadTriage.status, 403);
+
+  const leadTriage = await apiJson(`/api/requests/${reqQ1.data.request.id}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: {
+      status: 'delegated',
+      assignedTo: hybrid.data.user.id,
+      leaderResponse: 'Delegasi ke Dodi Hybrid untuk backup PoV.',
+      impact: 'low',
+    },
+  });
+  assert.equal(leadTriage.status, 200);
+  assert.equal(leadTriage.data.request.quadrant, 'Q3');
+  assert.equal(leadTriage.data.request.status, 'delegated');
+
+  const listReqs = await apiJson('/api/requests', { token: leaderToken });
+  assert.equal(listReqs.status, 200);
+  assert.equal(listReqs.data.summary.q3Open, 1);
+  assert.equal(listReqs.data.summary.q4Open, 1);
+  pass('Team Request 2x2 Matrix (Q1-Q4, triage, delegation, RBAC 403) verified');
+
+  process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
+} finally {
+  await stopServer(serverProc);
+  fs.rmSync(TMP_DATA, { recursive: true, force: true });
+}

@@ -17,7 +17,14 @@ import {
 } from './utils.mjs';
 import { listExpiringPovs } from './pov_demo.mjs';
 import { listOpenPriorityRequests } from './requests.mjs';
-import { normalizeWaTarget, sendBriefingWhatsApp, sendWhatsAppMessage, WA_PROVIDERS } from './whatsapp.mjs';
+import {
+  getWahaStatus,
+  listWahaGroups,
+  normalizeWaTarget,
+  sendBriefingWhatsApp,
+  sendWhatsAppMessage,
+  WA_PROVIDERS,
+} from './whatsapp.mjs';
 import { computeTeamWorkload } from './workload.mjs';
 
 const AI_PROVIDERS = ['cloudflare', 'ollama', 'openai_compat', 'local_summary'];
@@ -811,6 +818,34 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
     }
 
     sendJson(res, 200, sanitizeSettingsResponse(db, getSettingMap(db)));
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/settings/waha-status') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const settings = getSettingMap(db);
+    const urlObj = new URL(req.url, 'http://localhost');
+    const autoStart = urlObj.searchParams.get('start') === '1';
+    try {
+      const status = await getWahaStatus(settings, { autoStart });
+      sendJson(res, 200, status);
+    } catch (err) {
+      throw new HttpError(502, `Gagal menghubungi WAHA: ${err.message}`);
+    }
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/settings/waha-groups') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const settings = getSettingMap(db);
+    try {
+      const out = await listWahaGroups(settings);
+      sendJson(res, 200, out);
+    } catch (err) {
+      throw new HttpError(502, `Gagal mengambil daftar grup WAHA: ${err.message}`);
+    }
     return true;
   }
 

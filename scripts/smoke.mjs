@@ -900,6 +900,31 @@ try {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
+      if (req.method === 'GET' && req.url.startsWith('/api/sessions/')) {
+        if (req.headers['x-api-key'] !== 'secret-waha-token-1234') {
+          res.writeHead(401);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ name: 'vti-session', status: 'SCAN_QR_CODE', engine: { engine: 'GOWS' } }));
+        return;
+      }
+      if (req.method === 'GET' && req.url.endsWith('/auth/qr')) {
+        const fakePng = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(fakePng);
+        return;
+      }
+      if (req.method === 'GET' && req.url.includes('/groups')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([
+          { id: { _serialized: '120363999999@g.us' }, name: 'Virtus SE Team' },
+          { id: '120363111111@g.us', subject: 'Leadership Sync' },
+          { id: '6281234567890@c.us', name: 'Personal Chat Ignored' },
+        ]));
+        return;
+      }
       waReceived.push({ url: req.url, auth: req.headers['x-api-key'], body: JSON.parse(raw || '{}') });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
@@ -931,6 +956,20 @@ try {
     const rawWaToken = rawDb2.prepare("SELECT value FROM app_settings WHERE key = 'wa_api_token'").get().value;
     rawDb2.close();
     assert.ok(rawWaToken.startsWith('pqc1:'), 'wa_api_token must be PQC encrypted');
+
+    const waStatusSe = await apiJson('/api/settings/waha-status', { method: 'GET', token: rinaToken });
+    assert.equal(waStatusSe.status, 403, 'SE must not access waha-status');
+    const waStatusLeader = await apiJson('/api/settings/waha-status', { method: 'GET', token: leaderToken });
+    assert.equal(waStatusLeader.status, 200);
+    assert.equal(waStatusLeader.data.status, 'SCAN_QR_CODE');
+    assert.ok(waStatusLeader.data.qrDataUrl?.startsWith('data:image/png;base64,'));
+
+    const waGroupsSe = await apiJson('/api/settings/waha-groups', { method: 'GET', token: rinaToken });
+    assert.equal(waGroupsSe.status, 403, 'SE must not access waha-groups');
+    const waGroupsLeader = await apiJson('/api/settings/waha-groups', { method: 'GET', token: leaderToken });
+    assert.equal(waGroupsLeader.status, 200);
+    assert.equal(waGroupsLeader.data.groups.length, 2, 'Only @g.us groups should be returned');
+    assert.equal(waGroupsLeader.data.groups[0].name, 'Leadership Sync');
 
     const waTest = await apiJson('/api/settings/test-whatsapp', {
       method: 'POST',

@@ -486,6 +486,19 @@ export const api = {
       body: JSON.stringify({ target: target || '' }),
     }),
 
+  getWahaStatus: (autoStart = false) =>
+    request<{
+      ok: boolean;
+      session: string;
+      status: string;
+      engine: string | null;
+      me: { id: string; pushName: string } | null;
+      qrDataUrl: string | null;
+    }>(`/api/settings/waha-status${autoStart ? '?start=1' : ''}`),
+
+  listWahaGroups: () =>
+    request<{ groups: Array<{ id: string; name: string }> }>('/api/settings/waha-groups'),
+
   listDemoUnits: (signal?: AbortSignal) => request<DemoUnitsResponse>('/api/demo-units', { signal }),
   createDemoUnit: (payload: Record<string, unknown>) => request<{ unit: DemoUnit }>('/api/demo-units', { method: 'POST', body: JSON.stringify(payload) }),
   updateDemoUnit: (id: string, payload: Record<string, unknown>) => request<{ unit: DemoUnit }>(`/api/demo-units/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),

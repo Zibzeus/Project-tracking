@@ -55,6 +55,15 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
   const [waNotifyMonday, setWaNotifyMonday] = useState(true);
   const [waNotifyRequests, setWaNotifyRequests] = useState(true);
   const [waTestTarget, setWaTestTarget] = useState('');
+  const [wahaStatus, setWahaStatus] = useState<{
+    session: string;
+    status: string;
+    engine: string | null;
+    me: { id: string; pushName: string } | null;
+    qrDataUrl: string | null;
+  } | null>(null);
+  const [wahaGroups, setWahaGroups] = useState<Array<{ id: string; name: string }>>([]);
+  const [wahaBusy, setWahaBusy] = useState(false);
 
   useEffect(() => {
     if (!allowed) return;
@@ -210,6 +219,46 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
     }
   }
 
+  async function handleCheckWaha() {
+    setWahaBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.getWahaStatus(true);
+      setWahaStatus(res);
+      if (res.status === 'WORKING') {
+        setNotice(`WAHA terhubung (${res.me?.pushName || res.me?.id || res.session}).`);
+      } else if (res.status === 'SCAN_QR_CODE') {
+        setNotice('Session WAHA siap. Silakan scan QR code di bawah menggunakan WhatsApp HP.');
+      } else {
+        setNotice(`Status session WAHA: ${res.status}. Tunggu beberapa detik lalu cek ulang.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memeriksa status WAHA.');
+    } finally {
+      setWahaBusy(false);
+    }
+  }
+
+  async function handleFetchWahaGroups() {
+    setWahaBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.listWahaGroups();
+      setWahaGroups(res.groups);
+      if (res.groups.length === 0) {
+        setNotice('Belum ada grup WhatsApp ditemukan pada akun yang tertaut.');
+      } else {
+        setNotice(`${res.groups.length} grup WhatsApp ditemukan. Pilih grup tim lalu klik Simpan Pengaturan.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengambil daftar grup WA.');
+    } finally {
+      setWahaBusy(false);
+    }
+  }
+
   const diskPct = settings && settings.storage.totalBytes > 0
     ? Math.round((settings.storage.usedBytes / settings.storage.totalBytes) * 100)
     : 0;
@@ -319,7 +368,7 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
                   className="input"
                   value={waApiUrl}
                   onChange={(e) => setWaApiUrl(e.target.value)}
-                  placeholder={waProvider === 'waha' ? 'http://127.0.0.1:3000' : waProvider === 'fonnte' ? 'https://api.fonnte.com/send' : 'https://graph.facebook.com/v21.0'}
+                  placeholder={waProvider === 'waha' ? 'http://127.0.0.1:3300' : waProvider === 'fonnte' ? 'https://api.fonnte.com/send' : 'https://graph.facebook.com/v21.0'}
                 />
               </label>
               <label className="field">
@@ -371,6 +420,99 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
                 Alert Request Matrix Q1 / H-1 ke Leader &amp; Hasil Selesai ke Pengaju
               </label>
             </div>
+
+            {waProvider === 'waha' ? (
+              <div
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  padding: 12,
+                  background: 'var(--bg-muted, rgba(255,255,255,0.03))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 13 }}>Koneksi WAHA (QR &amp; Daftar Grup)</strong>
+                    {wahaStatus ? (
+                      <span
+                        className={`badge ${
+                          wahaStatus.status === 'WORKING'
+                            ? 'badge-ok'
+                            : wahaStatus.status === 'SCAN_QR_CODE'
+                              ? 'badge-warn'
+                              : 'badge-blue'
+                        }`}
+                      >
+                        {wahaStatus.status}
+                        {wahaStatus.engine ? ` · ${wahaStatus.engine}` : ''}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <button type="button" className="btn btn-sm" disabled={wahaBusy || busy} onClick={() => void handleCheckWaha()}>
+                      {wahaBusy ? 'Memuat...' : 'Cek Status & QR WAHA'}
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={wahaBusy || busy} onClick={() => void handleFetchWahaGroups()}>
+                      Ambil Daftar Grup WA
+                    </button>
+                  </div>
+                </div>
+
+                {wahaStatus?.status === 'WORKING' && wahaStatus.me ? (
+                  <div className="muted" style={{ fontSize: 12.5 }}>
+                    Tertaut sebagai: <strong>{wahaStatus.me.pushName || 'Akun WhatsApp'}</strong>{' '}
+                    {wahaStatus.me.id ? <span className="mono">({wahaStatus.me.id})</span> : null}
+                  </div>
+                ) : null}
+
+                {wahaStatus?.qrDataUrl ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
+                    <img
+                      src={wahaStatus.qrDataUrl}
+                      alt="QR Code Login WhatsApp WAHA"
+                      width={220}
+                      height={220}
+                      style={{
+                        width: 220,
+                        height: 220,
+                        background: '#ffffff',
+                        padding: 8,
+                        borderRadius: 8,
+                        border: '1px solid var(--border)',
+                        display: 'block',
+                      }}
+                    />
+                    <div className="muted" style={{ fontSize: 12.5, maxWidth: 320, lineHeight: 1.5 }}>
+                      <strong>Scan QR ini dari WhatsApp HP:</strong><br />
+                      Buka WhatsApp → <em>Perangkat Tertaut</em> → <em>Tautkan Perangkat</em> → arahkan kamera ke QR di samping, lalu klik <strong>Cek Status &amp; QR WAHA</strong> lagi hingga status menjadi <strong>WORKING</strong>.
+                    </div>
+                  </div>
+                ) : null}
+
+                {wahaGroups.length > 0 ? (
+                  <label className="field" style={{ maxWidth: 420, margin: 0 }}>
+                    <span className="field-label">Pilih Grup WA Tim (otomatis isi kolom ID Grup WA Tim)</span>
+                    <select
+                      className="select"
+                      value={wahaGroups.some((g) => g.id === waGroupId) ? waGroupId : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setWaGroupId(e.target.value);
+                      }}
+                    >
+                      <option value="">-- Pilih Grup WhatsApp ({wahaGroups.length}) --</option>
+                      {wahaGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name} ({g.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+            ) : null}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <input

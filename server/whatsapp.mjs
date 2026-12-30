@@ -229,3 +229,134 @@ export async function notifyRequesterCompleted(db, reqObj, actorName = 'Leader T
     contextLabel: `Request Done ${reqObj.code}`,
   });
 }
+
+async function resolveWahaConfig(settings) {
+  const provider = WA_PROVIDERS.includes(settings.wa_provider) ? settings.wa_provider : 'waha';
+  if (provider !== 'waha') {
+    throw new Error('Fitur QR & daftar grup hanya tersedia untuk provider WAHA.');
+  }
+  const apiUrlRaw = (settings.wa_api_url || '').trim();
+  if (!apiUrlRaw) {
+    throw new Error('URL WAHA belum diisi.');
+  }
+  const base = (await validateExternalUrl(apiUrlRaw, { allowLoopback: true })).replace(/\/+$/, '').replace(/\/api\/sendText$/, '');
+  const session = (settings.wa_session || 'default').trim() || 'default';
+  const token = (settings.wa_api_token || '').trim();
+  const headers = {};
+  if (token) headers['X-Api-Key'] = token;
+  return { base, session, headers };
+}
+
+export async function getWahaStatus(settings, { autoStart = false } = {}) {
+  const { base, session, headers } = await resolveWahaConfig(settings);
+  const encSession = encodeURIComponent(session);
+
+  let res = await fetch(`${base}/api/sessions/${encSession}`, {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (autoStart && (res.status === 404 || res.status === 200)) {
+    let curStatus = null;
+    if (res.ok) {
+      const cur = await res.json().catch(() => ({}));
+      curStatus = cur?.status || null;
+      if (curStatus === 'WORKING' || curStatus === 'SCAN_QR_CODE' || curStatus === 'STARTING') {
+        return await buildWahaStatusPayload(base, encSession, headers, session, cur);
+      }
+    }
+    if (res.status === 404 || curStatus === 'STOPPED' || curStatus === 'FAILED') {
+      await fetch(`${base}/api/sessions/start`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: session }),
+        signal: AbortSignal.timeout(12000),
+      }).catch(() => null);
+      await new Promise((r) => setTimeout(r, 1200));
+      res = await fetch(`${base}/api/sessions/${encSession}`, {
+        headers,
+        signal: AbortSignal.timeout(10000),
+      });
+    }
+  }
+
+  if (res.status === 404) {
+    return { ok: true, session, status: 'STOPPED', engine: null, me: null, qrDataUrl: null };
+  }
+  if (!res.ok) {
+    throw new Error(`WAHA HTTP ${res.status}`);
+  }
+  const data = await res.json().catch(() => ({}));
+  return await buildWahaStatusPayload(base, encSession, headers, session, data);
+}
+
+async function buildWahaStatusPayload(base, encSession, headers, session, data) {
+  const status = String(data?.status || 'UNKNOWN');
+  let qrDataUrl = null;
+  if (status === 'SCAN_QR_CODE') {
+    const qrRes = await fetch(`${base}/api/${encSession}/auth/qr`, {
+      headers: { ...headers, Accept: 'image/png' },
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
+    if (qrRes && qrRes.ok) {
+      const ct = (qrRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.startsWith('image/')) {
+        const buf = Buffer.from(await qrRes.arrayBuffer());
+        qrDataUrl = `data:${ct.split(';')[0]};base64,${buf.toString('base64')}`;
+      } else {
+        const json = await qrRes.json().catch(() => null);
+        if (json?.data && typeof json.data === 'string') {
+          const mime = json.mimetype || 'image/png';
+          qrDataUrl = json.data.startsWith('data:') ? json.data : `data:${mime};base64,${json.data}`;
+        }
+      }
+    }
+  }
+  return {
+    ok: true,
+    session,
+    status,
+    engine: data?.engine?.engine || null,
+    me: data?.me ? { id: data.me.id || '', pushName: data.me.pushName || '' } : null,
+    qrDataUrl,
+  };
+}
+
+function extractGroupEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawId = typeof raw.id === 'string'
+    ? raw.id
+    : (raw.id?._serialized || raw.JID || raw.jid || '');
+  const id = String(rawId || '').trim();
+  if (!id.endsWith('@g.us')) return null;
+  const name = String(raw.name || raw.subject || raw.Name || raw.Subject || id).trim();
+  return { id, name };
+}
+
+export async function listWahaGroups(settings) {
+  const { base, session, headers } = await resolveWahaConfig(settings);
+  const encSession = encodeURIComponent(session);
+
+  let res = await fetch(`${base}/api/${encSession}/groups?limit=100`, {
+    headers,
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    res = await fetch(`${base}/api/${encSession}/chats?limit=100`, {
+      headers,
+      signal: AbortSignal.timeout(12000),
+    });
+  }
+  if (!res.ok) {
+    throw new Error(`WAHA HTTP ${res.status} (pastikan session sudah WORKING)`);
+  }
+  const payload = await res.json().catch(() => []);
+  const rows = Array.isArray(payload) ? payload : Object.values(payload || {});
+  const byId = new Map();
+  for (const row of rows) {
+    const g = extractGroupEntry(row);
+    if (g && !byId.has(g.id)) byId.set(g.id, g);
+  }
+  const groups = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  return { groups };
+}

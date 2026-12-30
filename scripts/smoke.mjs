@@ -677,9 +677,20 @@ try {
   const seCreateMod = await apiJson('/api/sizing/modules', {
     method: 'POST',
     token: rinaToken,
-    body: { code: 'TEST-MOD-NO', name: 'Blocked Module' },
+    body: { code: 'TEST-MOD-SE', name: 'SE Created Module', description: 'Dibuat oleh SE.' },
   });
-  assert.equal(seCreateMod.status, 403);
+  assert.equal(seCreateMod.status, 201);
+  const sePatchMod = await apiJson(`/api/sizing/modules/${seCreateMod.data.module.id}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { category: 'Custom SE' },
+  });
+  assert.equal(sePatchMod.status, 200);
+  const seDelMod = await apiJson(`/api/sizing/modules/${seCreateMod.data.module.id}`, {
+    method: 'DELETE',
+    token: rinaToken,
+  });
+  assert.equal(seDelMod.status, 200);
 
   const modA = await apiJson('/api/sizing/modules', {
     method: 'POST',

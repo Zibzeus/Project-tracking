@@ -3,7 +3,6 @@ import { api } from '../api';
 import {
   type BomModuleItem,
   formatDateTimeWib,
-  isLeaderOrAdmin,
   type ProductItem,
   type ProductModule,
   type Project,
@@ -70,7 +69,6 @@ function collectTransitiveDeps(target: ProductModule, byId: Map<string, ProductM
 }
 
 export function SizingHubView({
-  user,
   projects,
   products,
   modules,
@@ -78,7 +76,7 @@ export function SizingHubView({
   onRefresh,
   onOpenProject,
 }: SizingHubViewProps) {
-  const canManageModules = isLeaderOrAdmin(user);
+  const canManageModules = true;
 
   const [tab, setTab] = useState<'bom' | 'vm' | 'saved'>('bom');
   const [title, setTitle] = useState('');
@@ -509,7 +507,7 @@ export function SizingHubView({
                   <div className="module-inspector-section">
                     <div className="section-label" style={{ margin: '0 0 4px' }}>Untuk Apa Module Ini</div>
                     <p style={{ margin: 0, fontSize: 13 }}>
-                      {selectedModule.description || 'Belum ada penjelasan — Leader Team dapat melengkapi deskripsi module ini.'}
+                      {selectedModule.description || 'Belum ada penjelasan — klik Edit Module untuk melengkapi deskripsi module ini.'}
                     </p>
                   </div>
 

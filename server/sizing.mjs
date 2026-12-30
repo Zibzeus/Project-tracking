@@ -1,5 +1,5 @@
 import { diffFields, recordAudit } from './audit.mjs';
-import { isAdmin, isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
+import { requireAuth } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { decryptPii } from './pqc.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
@@ -151,7 +151,6 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
 
   if (req.method === 'POST' && pathname === '/api/sizing/modules') {
     const { user } = requireAuth(db, req);
-    requireLeaderOrAdmin(user);
     const body = await readJsonBody(req);
     const code = String(body.code || '').trim().toUpperCase().slice(0, 60);
     const name = String(body.name || '').trim().slice(0, 120);
@@ -198,7 +197,6 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
     if (!existing) throw new HttpError(404, 'Module tidak ditemukan.');
 
     if (req.method === 'PATCH') {
-      requireLeaderOrAdmin(user);
       const body = await readJsonBody(req);
       const code = body.code !== undefined ? String(body.code || '').trim().toUpperCase().slice(0, 60) : existing.code;
       const name = body.name !== undefined ? String(body.name || '').trim().slice(0, 120) : existing.name;
@@ -263,7 +261,6 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
     }
 
     if (req.method === 'DELETE') {
-      requireLeaderOrAdmin(user);
       const now = nowIso();
       runInTransaction(db, () => {
         recordAudit(db, { entityType: 'module', entityId: modId, entityLabel: `${existing.code} · ${existing.name}`, action: 'deleted', user, summary: 'Module dihapus dari katalog.', now });
@@ -399,9 +396,6 @@ export async function handleSizingRoutes(db, req, res, pathname, searchParams) {
     }
 
     if (req.method === 'DELETE') {
-      if (!isAdmin(user) && !isLeaderOrAdmin(user) && existing.created_by !== user.id) {
-        throw new HttpError(403, 'Tidak diizinkan menghapus quote ini.');
-      }
       recordAudit(db, { entityType: 'sizing_quote', entityId: quoteId, entityLabel: `${existing.code} · ${existing.title}`, action: 'deleted', user, summary: 'Quote BOM / Sizing dihapus.' });
       db.prepare('DELETE FROM sizing_quotes WHERE id = ?').run(quoteId);
       sendJson(res, 200, { ok: true });

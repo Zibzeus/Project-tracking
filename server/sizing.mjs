@@ -1,6 +1,7 @@
 import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
+import { decryptPii } from './pqc.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 
 const QUOTE_TYPES = ['bom', 'vm_sizing', 'combined'];
@@ -28,7 +29,7 @@ function formatQuoteRow(r) {
     projectId: r.project_id || null,
     projectCode: r.project_code || null,
     projectTitle: r.project_title || null,
-    clientName: r.client_name || null,
+    clientName: r.client_name && r.project_id ? decryptPii(r.client_name, `projects:client:${r.project_id}`) : (r.client_name || null),
     productId: r.product_id || null,
     productName: r.product_name || null,
     title: r.title,

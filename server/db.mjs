@@ -1,5 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { config, ensureDataDirs } from './config.mjs';
+import { blindIndexEmail, decryptPii, encryptPii, isPqcEncrypted, resetPqcKeyCache } from './pqc.mjs';
+
+export const SECRET_SETTING_KEYS = new Set(['cf_api_token', 'custom_ai_key', 'webhook_url', 'wa_api_token']);
 
 let dbInstance = null;
 
@@ -389,6 +392,17 @@ const DEFAULT_SETTINGS = [
   ['webhook_type', 'generic'],
   ['webhook_chat_id', ''],
   ['webhook_enabled', '0'],
+  ['wa_enabled', '0'],
+  ['wa_provider', 'waha'],
+  ['wa_api_url', ''],
+  ['wa_api_token', ''],
+  ['wa_session', 'default'],
+  ['wa_phone_number_id', ''],
+  ['wa_group_id', ''],
+  ['wa_leader_phone', ''],
+  ['wa_notify_daily', '1'],
+  ['wa_notify_monday', '1'],
+  ['wa_notify_requests', '1'],
 ];
 
 function ensureColumn(db, table, column, sqlDef) {
@@ -425,6 +439,10 @@ function runMigrations(db) {
   ensureColumn(db, 'team_requests', 'updated_by', 'TEXT');
   ensureColumn(db, 'showcase_items', 'updated_by', 'TEXT');
   ensureColumn(db, 'sync_meetings', 'updated_by', 'TEXT');
+  ensureColumn(db, 'users', 'email_hash', 'TEXT');
+  ensureColumn(db, 'users', 'whatsapp_phone', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'team_requests', 'wa_urgent_notified_date', "TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash ON users(email_hash);');
 
   const usersDdl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql || '';
   if (!usersDdl.includes("'administrator'")) {
@@ -565,6 +583,73 @@ export function getDb() {
     seed.run('starter_modules_seeded', '1', now);
   }
 
+function migratePiiToPqc(db) {
+  runInTransaction(db, () => {
+    const users = db.prepare('SELECT id, email, email_hash, whatsapp_phone FROM users').all();
+    const updUser = db.prepare('UPDATE users SET email = ?, email_hash = ?, whatsapp_phone = ? WHERE id = ?');
+    for (const u of users) {
+      let nextEmail = u.email || '';
+      let nextHash = u.email_hash || '';
+      let nextPhone = u.whatsapp_phone || '';
+      let changed = false;
+
+      if (nextEmail && !isPqcEncrypted(nextEmail)) {
+        nextHash = blindIndexEmail(nextEmail);
+        nextEmail = encryptPii(nextEmail.trim().toLowerCase(), `users:email:${u.id}`);
+        changed = true;
+      } else if (nextEmail && !nextHash) {
+        const plain = decryptPii(nextEmail, `users:email:${u.id}`);
+        nextHash = blindIndexEmail(plain);
+        changed = true;
+      }
+      if (nextPhone && !isPqcEncrypted(nextPhone)) {
+        nextPhone = encryptPii(nextPhone, `users:wa:${u.id}`);
+        changed = true;
+      }
+      if (changed) updUser.run(nextEmail, nextHash, nextPhone, u.id);
+    }
+
+    const projects = db.prepare('SELECT id, client_name, partner_name FROM projects').all();
+    const updProj = db.prepare('UPDATE projects SET client_name = ?, partner_name = ? WHERE id = ?');
+    for (const p of projects) {
+      const nextClient = p.client_name && !isPqcEncrypted(p.client_name)
+        ? encryptPii(p.client_name, `projects:client:${p.id}`)
+        : p.client_name;
+      const nextPartner = p.partner_name && !isPqcEncrypted(p.partner_name)
+        ? encryptPii(p.partner_name, `projects:partner:${p.id}`)
+        : p.partner_name;
+      if (nextClient !== p.client_name || nextPartner !== p.partner_name) {
+        updProj.run(nextClient, nextPartner, p.id);
+      }
+    }
+
+    const povs = db.prepare('SELECT id, customer_name, partner_name FROM povs').all();
+    const updPov = db.prepare('UPDATE povs SET customer_name = ?, partner_name = ? WHERE id = ?');
+    for (const pv of povs) {
+      const nextCustomer = pv.customer_name && !isPqcEncrypted(pv.customer_name)
+        ? encryptPii(pv.customer_name, `povs:customer:${pv.id}`)
+        : pv.customer_name;
+      const nextPartner = pv.partner_name && !isPqcEncrypted(pv.partner_name)
+        ? encryptPii(pv.partner_name, `povs:partner:${pv.id}`)
+        : pv.partner_name;
+      if (nextCustomer !== pv.customer_name || nextPartner !== pv.partner_name) {
+        updPov.run(nextCustomer, nextPartner, pv.id);
+      }
+    }
+
+    const updSetting = db.prepare('UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?');
+    const now = new Date().toISOString();
+    for (const key of SECRET_SETTING_KEYS) {
+      const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+      if (row && row.value && !isPqcEncrypted(row.value)) {
+        updSetting.run(encryptPii(row.value, `settings:${key}`), now, key);
+      }
+    }
+  });
+}
+
+  migratePiiToPqc(db);
+
   dbInstance = db;
   return db;
 }
@@ -573,24 +658,33 @@ export function closeDb() {
   if (!dbInstance) return;
   dbInstance.close();
   dbInstance = null;
+  resetPqcKeyCache();
 }
 
 export function getSettingMap(db) {
   const rows = db.prepare('SELECT key, value FROM app_settings').all();
   const map = {};
   for (const row of rows) {
-    map[row.key] = row.value;
+    if (SECRET_SETTING_KEYS.has(row.key) && row.value) {
+      map[row.key] = decryptPii(row.value, `settings:${row.key}`);
+    } else {
+      map[row.key] = row.value;
+    }
   }
   return map;
 }
 
 export function setSetting(db, key, value) {
   const now = new Date().toISOString();
+  const raw = String(value ?? '');
+  const stored = SECRET_SETTING_KEYS.has(key) && raw
+    ? encryptPii(raw, `settings:${key}`)
+    : raw;
   db.prepare(`
     INSERT INTO app_settings (key, value, updated_at)
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-  `).run(key, String(value ?? ''), now);
+  `).run(key, stored, now);
 }
 
 export function runInTransaction(db, fn) {

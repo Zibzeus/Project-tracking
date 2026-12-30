@@ -1,7 +1,19 @@
 import crypto from 'node:crypto';
 import { config } from './config.mjs';
 import { runInTransaction } from './db.mjs';
+import { blindIndexEmail, decryptPii, encryptPii } from './pqc.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+
+export function normalizePhone(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  let digits = trimmed.replace(/[\s\-()+.]/g, '');
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  if (!/^\d{8,16}$/.test(digits)) {
+    throw new HttpError(400, 'Format nomor WhatsApp tidak valid (contoh: 081234567890 atau 6281234567890).');
+  }
+  return digits;
+}
 
 export const USER_ROLES = ['administrator', 'leader_team', 'presales', 'postsales', 'hybrid_se'];
 const SESSION_COOKIE = 'pm_session';
@@ -82,16 +94,21 @@ function sessionCookieHeader(rawToken, maxAgeSeconds) {
   return parts.join('; ');
 }
 
-export function sanitizeUser(row) {
+export function sanitizeUser(row, { includePhone = false } = {}) {
   if (!row) return null;
+  const email = row.email ? decryptPii(row.email, `users:email:${row.id}`) : '';
+  const hasWhatsapp = Boolean(row.whatsapp_phone);
+  const whatsappPhone = includePhone && hasWhatsapp ? decryptPii(row.whatsapp_phone, `users:wa:${row.id}`) : '';
   return {
     id: row.id,
     name: row.name,
-    email: row.email,
+    email,
     role: row.role,
     secondaryRole: row.secondary_role || null,
     isActive: Boolean(row.is_active),
     maxLoadCapacity: Number(row.max_load_capacity ?? 5.0),
+    hasWhatsapp,
+    whatsappPhone,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -141,7 +158,7 @@ export function getAuthenticatedUser(db, req) {
   if (!token) return null;
   const tokenHash = hashToken(token);
   const row = db.prepare(`
-    SELECT u.id, u.name, u.email, u.role, u.secondary_role, u.is_active, u.max_load_capacity, u.created_at, u.updated_at, s.expires_at
+    SELECT u.id, u.name, u.email, u.whatsapp_phone, u.role, u.secondary_role, u.is_active, u.max_load_capacity, u.created_at, u.updated_at, s.expires_at
     FROM sessions s
     JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ?
@@ -152,7 +169,7 @@ export function getAuthenticatedUser(db, req) {
     return null;
   }
   if (!row.is_active) return null;
-  return { user: sanitizeUser(row), tokenHash };
+  return { user: sanitizeUser(row, { includePhone: true }), tokenHash };
 }
 
 export function requireAuth(db, req) {
@@ -223,13 +240,17 @@ export async function handleAuthRoutes(db, req, res, pathname) {
     const name = validateUserName(body.name);
     const email = validateEmail(body.email);
     const password = validatePassword(body.password);
+    const phone = normalizePhone(body.whatsappPhone);
     const id = newId();
     const now = nowIso();
+    const encEmail = encryptPii(email, `users:email:${id}`);
+    const emailHash = blindIndexEmail(email);
+    const encPhone = phone ? encryptPii(phone, `users:wa:${id}`) : '';
     db.prepare(`
-      INSERT INTO users (id, name, email, role, secondary_role, password_hash, is_active, max_load_capacity, created_at, updated_at)
-      VALUES (?, ?, ?, 'administrator', 'leader_team', ?, 1, 5.0, ?, ?)
-    `).run(id, name, email, hashPassword(password), now, now);
-    const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
+      INSERT INTO users (id, name, email, email_hash, whatsapp_phone, role, secondary_role, password_hash, is_active, max_load_capacity, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'administrator', 'leader_team', ?, 1, 5.0, ?, ?)
+    `).run(id, name, encEmail, emailHash, encPhone, hashPassword(password), now, now);
+    const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id), { includePhone: true });
     const session = createSession(db, id);
     sendJson(res, 201, { token: session.token, user }, {
       'Set-Cookie': sessionCookieHeader(session.token, session.maxAgeSeconds),
@@ -244,12 +265,13 @@ export async function handleAuthRoutes(db, req, res, pathname) {
     if (!password) {
       throw new HttpError(400, 'Password wajib diisi.');
     }
-    const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    const emailHash = blindIndexEmail(email);
+    const row = db.prepare('SELECT * FROM users WHERE email_hash = ?').get(emailHash);
     if (!row || !row.is_active || !verifyPassword(password, row.password_hash)) {
       throw new HttpError(401, 'Email atau password salah.');
     }
     const session = createSession(db, row.id);
-    sendJson(res, 200, { token: session.token, user: sanitizeUser(row) }, {
+    sendJson(res, 200, { token: session.token, user: sanitizeUser(row, { includePhone: true }) }, {
       'Set-Cookie': sessionCookieHeader(session.token, session.maxAgeSeconds),
     });
     return true;
@@ -271,6 +293,11 @@ export async function handleAuthRoutes(db, req, res, pathname) {
     const body = await readJsonBody(req);
     const row = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
     const nextName = body.name !== undefined ? validateUserName(body.name) : row.name;
+    let nextPhoneEnc = row.whatsapp_phone || '';
+    if (body.whatsappPhone !== undefined) {
+      const normalized = normalizePhone(body.whatsappPhone);
+      nextPhoneEnc = normalized ? encryptPii(normalized, `users:wa:${user.id}`) : '';
+    }
     let nextPasswordHash = row.password_hash;
 
     if (body.newPassword) {
@@ -282,10 +309,10 @@ export async function handleAuthRoutes(db, req, res, pathname) {
 
     const now = nowIso();
     db.prepare(`
-      UPDATE users SET name = ?, password_hash = ?, updated_at = ? WHERE id = ?
-    `).run(nextName, nextPasswordHash, now, user.id);
+      UPDATE users SET name = ?, whatsapp_phone = ?, password_hash = ?, updated_at = ? WHERE id = ?
+    `).run(nextName, nextPhoneEnc, nextPasswordHash, now, user.id);
 
-    sendJson(res, 200, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
+    sendJson(res, 200, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id), { includePhone: true }) });
     return true;
   }
 
@@ -294,10 +321,11 @@ export async function handleAuthRoutes(db, req, res, pathname) {
 
 export async function handleTeamRoutes(db, req, res, pathname) {
   if (req.method === 'GET' && pathname === '/api/users') {
-    requireAuth(db, req);
+    const { user: reqUser } = requireAuth(db, req);
+    const canSeeAllPhones = isLeaderOrAdmin(reqUser);
     const rows = db.prepare(`
       SELECT
-        u.id, u.name, u.email, u.role, u.secondary_role, u.is_active, u.max_load_capacity, u.created_at, u.updated_at,
+        u.id, u.name, u.email, u.whatsapp_phone, u.role, u.secondary_role, u.is_active, u.max_load_capacity, u.created_at, u.updated_at,
         SUM(CASE WHEN p.status IN ('planned','in_progress','blocked','on_hold') AND pm.assignment_role = 'pic' THEN 1 ELSE 0 END) AS pic_active_count,
         SUM(CASE WHEN p.status IN ('planned','in_progress','blocked','on_hold') AND pm.assignment_role = 'sub_pic' THEN 1 ELSE 0 END) AS sub_pic_active_count,
         SUM(CASE WHEN p.status = 'blocked' THEN 1 ELSE 0 END) AS blocked_count
@@ -330,7 +358,7 @@ export async function handleTeamRoutes(db, req, res, pathname) {
 
     sendJson(res, 200, {
       users: rows.map((row) => ({
-        ...sanitizeUser(row),
+        ...sanitizeUser(row, { includePhone: canSeeAllPhones || row.id === reqUser.id }),
         picActiveCount: Number(row.pic_active_count || 0),
         subPicActiveCount: Number(row.sub_pic_active_count || 0),
         blockedCount: Number(row.blocked_count || 0),
@@ -347,28 +375,32 @@ export async function handleTeamRoutes(db, req, res, pathname) {
     const name = validateUserName(body.name);
     const email = validateEmail(body.email);
     const password = validatePassword(body.password);
+    const phone = normalizePhone(body.whatsappPhone);
     const role = String(body.role || '');
     if (!USER_ROLES.includes(role)) {
       throw new HttpError(400, 'Role tim tidak valid.');
     }
     const maxCap = body.maxLoadCapacity !== undefined ? validateCapacity(body.maxLoadCapacity) : 5.0;
     const secondaryRole = normalizeSecondaryRole(role, body.secondaryRole);
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    const emailHash = blindIndexEmail(email);
+    const existing = db.prepare('SELECT id FROM users WHERE email_hash = ?').get(emailHash);
     if (existing) {
       throw new HttpError(409, 'Email tersebut sudah terdaftar.');
     }
     const id = newId();
     const now = nowIso();
+    const encEmail = encryptPii(email, `users:email:${id}`);
+    const encPhone = phone ? encryptPii(phone, `users:wa:${id}`) : '';
     runInTransaction(db, () => {
       db.prepare(`
-        INSERT INTO users (id, name, email, role, secondary_role, password_hash, is_active, max_load_capacity, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-      `).run(id, name, email, role, secondaryRole, hashPassword(password), maxCap, now, now);
+        INSERT INTO users (id, name, email, email_hash, whatsapp_phone, role, secondary_role, password_hash, is_active, max_load_capacity, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).run(id, name, encEmail, emailHash, encPhone, role, secondaryRole, hashPassword(password), maxCap, now, now);
       if (Array.isArray(body.products)) {
         replaceUserProducts(db, id, body.products, now);
       }
     });
-    sendJson(res, 201, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id)) });
+    sendJson(res, 201, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id), { includePhone: true }) });
     return true;
   }
 
@@ -413,12 +445,17 @@ export async function handleTeamRoutes(db, req, res, pathname) {
     const nextCap = body.maxLoadCapacity !== undefined
       ? validateCapacity(body.maxLoadCapacity)
       : Number(existing.max_load_capacity ?? 5.0);
+    let nextPhoneEnc = existing.whatsapp_phone || '';
+    if (body.whatsappPhone !== undefined) {
+      const normalized = normalizePhone(body.whatsappPhone);
+      nextPhoneEnc = normalized ? encryptPii(normalized, `users:wa:${targetId}`) : '';
+    }
     const nextHash = admin && body.resetPassword ? hashPassword(validatePassword(body.resetPassword)) : existing.password_hash;
     const now = nowIso();
     runInTransaction(db, () => {
       db.prepare(`
-        UPDATE users SET name = ?, role = ?, secondary_role = ?, is_active = ?, max_load_capacity = ?, password_hash = ?, updated_at = ? WHERE id = ?
-      `).run(nextName, nextRole, nextSecondaryRole, nextActive, nextCap, nextHash, now, targetId);
+        UPDATE users SET name = ?, whatsapp_phone = ?, role = ?, secondary_role = ?, is_active = ?, max_load_capacity = ?, password_hash = ?, updated_at = ? WHERE id = ?
+      `).run(nextName, nextPhoneEnc, nextRole, nextSecondaryRole, nextActive, nextCap, nextHash, now, targetId);
       if (Array.isArray(body.products)) {
         replaceUserProducts(db, targetId, body.products, now);
       }
@@ -426,7 +463,7 @@ export async function handleTeamRoutes(db, req, res, pathname) {
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
       }
     });
-    sendJson(res, 200, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(targetId)) });
+    sendJson(res, 200, { user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(targetId), { includePhone: true }) });
     return true;
   }
 

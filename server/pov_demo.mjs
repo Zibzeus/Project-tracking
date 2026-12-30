@@ -2,7 +2,16 @@ import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, requireAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { config } from './config.mjs';
 import { runInTransaction } from './db.mjs';
+import { decryptPii, encryptPii } from './pqc.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+
+function decPovCustomer(row) {
+  return row?.customer_name ? decryptPii(row.customer_name, `povs:customer:${row.id}`) : '';
+}
+
+function decPovPartner(row) {
+  return row?.partner_name ? decryptPii(row.partner_name, `povs:partner:${row.id}`) : '';
+}
 
 const POV_STAGE_LABEL_MAP = {
   pre_pov: 'Pre-PoV',
@@ -178,8 +187,8 @@ function hydratePovs(db, rows) {
       projectCode: r.project_code || null,
       productId: r.product_id || null,
       productName: r.product_name || null,
-      customerName: r.customer_name,
-      partnerName: r.partner_name || '',
+      customerName: decPovCustomer(r),
+      partnerName: decPovPartner(r),
       platform: r.platform || '',
       modules: Array.isArray(modules) ? modules : [],
       stage: r.stage,
@@ -240,13 +249,13 @@ function getPovById(db, povId) {
 
 export function listExpiringPovs(db, withinDays = 14) {
   const rows = db.prepare(`
-    SELECT pv.code, pv.customer_name, pv.stage, pv.license_expiry, u.name AS pic_name
+    SELECT pv.id, pv.code, pv.customer_name, pv.stage, pv.license_expiry, u.name AS pic_name
     FROM povs pv
     LEFT JOIN users u ON u.id = pv.main_pic_id
     WHERE pv.status = 'active' AND pv.license_expiry IS NOT NULL
   `).all();
   return rows
-    .map((r) => ({ ...r, daysToExpiry: daysUntilDate(r.license_expiry) }))
+    .map((r) => ({ ...r, customer_name: decPovCustomer(r), daysToExpiry: daysUntilDate(r.license_expiry) }))
     .filter((r) => r.daysToExpiry !== null && r.daysToExpiry <= withinDays)
     .sort((a, b) => a.daysToExpiry - b.daysToExpiry);
 }
@@ -427,6 +436,8 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     const id = newId();
     const code = generatePovCode(db);
     const now = nowIso();
+    const encCustomer = encryptPii(customerName, `povs:customer:${id}`);
+    const encPartner = body.partnerName ? encryptPii(String(body.partnerName).trim(), `povs:partner:${id}`) : '';
     runInTransaction(db, () => {
       db.prepare(`
         INSERT INTO povs (
@@ -435,7 +446,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           competition, license_expiry, result_notes, architecture_notes, docs_links_json, created_by, updated_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        id, code, projectId, productId, customerName, String(body.partnerName || '').trim(),
+        id, code, projectId, productId, encCustomer, encPartner,
         String(body.platform || '').trim(), JSON.stringify(modules),
         String(body.stage || 'pre_pov').trim(), customStage, status, leadBy, engagement,
         mainPicId, backupPicId, demoUnitId, String(body.competition || '').trim(),
@@ -475,7 +486,12 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       const nextDemoUnitId = body.demoUnitId !== undefined
         ? (body.demoUnitId && db.prepare('SELECT id FROM demo_units WHERE id = ?').get(String(body.demoUnitId)) ? String(body.demoUnitId) : null)
         : existing.demo_unit_id;
-      const nextCustomer = body.customerName !== undefined ? String(body.customerName).trim() : existing.customer_name;
+      const existingCustomerPlain = decPovCustomer(existing);
+      const existingPartnerPlain = decPovPartner(existing);
+      const nextCustomer = body.customerName !== undefined ? String(body.customerName).trim() : existingCustomerPlain;
+      const nextPartnerPlain = body.partnerName !== undefined ? String(body.partnerName).trim() : existingPartnerPlain;
+      const encCustomer = encryptPii(nextCustomer, `povs:customer:${povId}`);
+      const encPartner = nextPartnerPlain ? encryptPii(nextPartnerPlain, `povs:partner:${povId}`) : '';
       const nextProjectId = body.projectId !== undefined
         ? (body.projectId && db.prepare('SELECT id FROM projects WHERE id = ?').get(String(body.projectId)) ? String(body.projectId) : null)
         : existing.project_id;
@@ -505,8 +521,8 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         `).run(
           nextProjectId,
           nextProductId,
-          nextCustomer,
-          body.partnerName !== undefined ? String(body.partnerName).trim() : existing.partner_name,
+          encCustomer,
+          encPartner,
           body.platform !== undefined ? String(body.platform).trim() : existing.platform,
           body.modules !== undefined ? JSON.stringify(Array.isArray(body.modules) ? body.modules : []) : existing.modules_json,
           nextStage,
@@ -573,7 +589,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         if (existing.demo_unit_id) {
           releaseDemoUnit(db, existing.demo_unit_id, `PoV ${existing.code} dihapus`, user.id, now);
         }
-        recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${existing.code} · ${existing.customer_name}`, action: 'deleted', user, summary: 'PoV dihapus.', now });
+        recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${existing.code} · ${decPovCustomer(existing)}`, action: 'deleted', user, summary: 'PoV dihapus.', now });
         db.prepare('DELETE FROM povs WHERE id = ?').run(povId);
       });
       sendJson(res, 200, { ok: true });
@@ -594,7 +610,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     db.prepare('INSERT INTO pov_criteria (id, pov_id, title, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(newId(), povId, title.slice(0, 200), CRITERIA_STATUSES.includes(body.status) ? body.status : 'in_progress', String(body.notes || '').trim(), now, now);
     db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
-    recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: `Menambah kriteria PoV: "${title}".`, now });
+    recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: `Menambah kriteria PoV: "${title}".`, now });
     sendJson(res, 201, { pov: getPovById(db, povId) });
     return true;
   }
@@ -617,7 +633,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       db.prepare('UPDATE pov_criteria SET title = ?, status = ?, notes = ?, updated_at = ? WHERE id = ?')
         .run(nextTitle, nextStatus, nextNotes, now, cid);
       db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
-      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: `Kriteria "${nextTitle}": ${existing.status} → ${nextStatus}.`, now });
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: `Kriteria "${nextTitle}": ${existing.status} → ${nextStatus}.`, now });
       sendJson(res, 200, { pov: getPovById(db, povId) });
       return true;
     }
@@ -625,7 +641,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       const now = nowIso();
       db.prepare('DELETE FROM pov_criteria WHERE id = ? AND pov_id = ?').run(cid, povId);
       db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
-      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'criteria_updated', user, summary: 'Menghapus kriteria PoV.', now });
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: 'Menghapus kriteria PoV.', now });
       sendJson(res, 200, { pov: getPovById(db, povId) });
       return true;
     }
@@ -659,7 +675,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       `).run(newId(), povId, user.id, user.name, stageLabel, note, nextAction, now);
       db.prepare('UPDATE povs SET stage = ?, custom_stage = ?, result_notes = ?, updated_by = ?, updated_at = ? WHERE id = ?')
         .run(nextStage, nextCustomStage, note, user.id, now, povId);
-      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${pov.customer_name}`, action: 'logged', user, summary: `[${stageLabel}] ${note.slice(0, 200)}`, now });
+      recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'logged', user, summary: `[${stageLabel}] ${note.slice(0, 200)}`, now });
       if (pov.project_id) {
         const proj = db.prepare('SELECT phase, status, progress, next_action FROM projects WHERE id = ?').get(pov.project_id);
         if (proj) {

@@ -1,7 +1,16 @@
 import { diffFields, listEntityAudit, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
+import { decryptPii, encryptPii } from './pqc.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+
+function decClient(row) {
+  return row?.client_name ? decryptPii(row.client_name, `projects:client:${row.id}`) : '';
+}
+
+function decPartner(row) {
+  return row?.partner_name ? decryptPii(row.partner_name, `projects:partner:${row.id}`) : '';
+}
 import { computeDaysIdle } from './workload.mjs';
 
 export const PROJECT_TRACKS = ['presales', 'postsales'];
@@ -170,7 +179,7 @@ function hydrateProjects(db, rows, currentUserId) {
     memberMap.get(m.project_id).push({
       userId: m.user_id,
       name: m.name,
-      email: m.email,
+      email: m.email ? decryptPii(m.email, `users:email:${m.user_id}`) : '',
       userRole: m.role,
       assignmentRole: m.assignment_role,
       createdAt: m.created_at,
@@ -208,8 +217,8 @@ function hydrateProjects(db, rows, currentUserId) {
       id: row.id,
       code: row.code,
       title: row.title,
-      clientName: row.client_name,
-      partnerName: row.partner_name || '',
+      clientName: decClient(row),
+      partnerName: decPartner(row),
       description: row.description,
       track,
       stage,
@@ -383,11 +392,6 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       clauses.push('p.no_current_activity = ?');
       params.push(Number(noActivityParam));
     }
-    if (query) {
-      clauses.push('(LOWER(p.title) LIKE ? OR LOWER(p.client_name) LIKE ? OR LOWER(p.partner_name) LIKE ? OR LOWER(p.code) LIKE ?)');
-      const like = `%${query}%`;
-      params.push(like, like, like, like);
-    }
 
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = db.prepare(`
@@ -400,6 +404,14 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     `).all(...params);
 
     let hydrated = hydrateProjects(db, rows, user.id);
+    if (query) {
+      hydrated = hydrated.filter((p) =>
+        p.title.toLowerCase().includes(query) ||
+        p.clientName.toLowerCase().includes(query) ||
+        p.partnerName.toLowerCase().includes(query) ||
+        p.code.toLowerCase().includes(query)
+      );
+    }
     if (staleOnly) {
       hydrated = hydrated.filter((p) => p.daysIdle > 7 && !['done', 'cancelled'].includes(p.status));
     }
@@ -452,6 +464,8 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const customStage = String(body.customStage || '').trim().slice(0, 80);
     const code = runInTransaction(db, () => {
       const nextCode = generateProjectCode(db);
+      const encClient = encryptPii(clientName, `projects:client:${id}`);
+      const encPartner = partnerName ? encryptPii(partnerName, `projects:partner:${id}`) : '';
       db.prepare(`
         INSERT INTO projects (
           id, code, title, client_name, partner_name, description, track, stage, custom_stage, phase,
@@ -459,7 +473,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
           last_activity_at, start_date, target_date, created_by, updated_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        id, nextCode, title, clientName, partnerName, description, track, stage, customStage, phase,
+        id, nextCode, title, encClient, encPartner, description, track, stage, customStage, phase,
         status, priority, progress, nextAction, challenges, noCurrentActivity ? 1 : 0,
         now, startDate, targetDate, user.id, user.id, now, now
       );
@@ -559,7 +573,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'handover',
         user,
         changes: diffFields(existing, { ...existing, track: 'postsales', stage: 'kickoff_handover', status: 'in_progress' }, PROJECT_AUDIT_FIELDS),
@@ -609,7 +623,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'touched',
         user,
         summary: note || 'Pre-sync check: tidak ada perubahan.',
@@ -640,15 +654,20 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         throw new HttpError(403, 'Hanya Administrator, Leader Team, Creator, PIC, atau Sub-PIC yang dapat mengedit project ini.');
       }
       const body = await readJsonBody(req);
+      const existingPlain = {
+        ...existing,
+        client_name: decClient(existing),
+        partner_name: decPartner(existing),
+      };
       const title = body.title !== undefined ? String(body.title).trim() : existing.title;
-      const clientName = body.clientName !== undefined ? String(body.clientName).trim() : existing.client_name;
+      const clientName = body.clientName !== undefined ? String(body.clientName).trim() : existingPlain.client_name;
       if (title.length < 3 || title.length > 160) {
         throw new HttpError(400, 'Judul project wajib 3–160 karakter.');
       }
       if (clientName.length < 2 || clientName.length > 120) {
         throw new HttpError(400, 'Nama End-Customer/Client wajib diisi.');
       }
-      const partnerName = body.partnerName !== undefined ? String(body.partnerName).trim().slice(0, 120) : (existing.partner_name || '');
+      const partnerName = body.partnerName !== undefined ? String(body.partnerName).trim().slice(0, 120) : existingPlain.partner_name;
       const description = body.description !== undefined ? String(body.description).trim().slice(0, 4000) : existing.description;
       const nextAction = body.nextAction !== undefined ? String(body.nextAction).trim().slice(0, 500) : (existing.next_action || '');
       const challenges = body.challenges !== undefined ? String(body.challenges).trim().slice(0, 1500) : (existing.challenges || '');
@@ -691,7 +710,9 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         no_current_activity: noCurrentActivity,
         target_date: targetDate,
       };
-      const fieldChanges = diffFields(existing, afterRow, PROJECT_AUDIT_FIELDS);
+      const fieldChanges = diffFields(existingPlain, afterRow, PROJECT_AUDIT_FIELDS);
+      const encClient = encryptPii(clientName, `projects:client:${projectId}`);
+      const encPartner = partnerName ? encryptPii(partnerName, `projects:partner:${projectId}`) : '';
 
       const now = nowIso();
       runInTransaction(db, () => {
@@ -702,7 +723,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
               no_current_activity = ?, last_activity_at = ?, start_date = ?, target_date = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(
-          title, clientName, partnerName, description, track, stage, customStage, phase,
+          title, encClient, encPartner, description, track, stage, customStage, phase,
           status, priority, progress, nextAction, challenges,
           noCurrentActivity, now, startDate, targetDate, user.id, now, projectId
         );
@@ -763,7 +784,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'deleted',
         user,
         summary: `Project "${existing.title}" dihapus beserta dokumennya.`,
@@ -816,7 +837,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'member_added',
         user,
         summary: `${targetUser.name} ditetapkan sebagai ${roleText}.`,
@@ -849,7 +870,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'member_removed',
         user,
         summary: `${targetName} dilepas dari tim project.`,
@@ -882,7 +903,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'criteria_updated',
         user,
         summary: `Menambah success criteria: "${title}".`,
@@ -919,7 +940,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         recordAudit(db, {
           entityType: 'project',
           entityId: projectId,
-          entityLabel: `${existing.code} · ${existing.client_name}`,
+          entityLabel: `${existing.code} · ${decClient(existing)}`,
           action: 'criteria_updated',
           user,
           changes: diffFields(crit, { title: nextTitle, status: nextStatus, notes: nextNotes }, [
@@ -942,7 +963,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         recordAudit(db, {
           entityType: 'project',
           entityId: projectId,
-          entityLabel: `${existing.code} · ${existing.client_name}`,
+          entityLabel: `${existing.code} · ${decClient(existing)}`,
           action: 'criteria_updated',
           user,
           summary: `Menghapus success criteria: "${crit.title}".`,
@@ -1007,7 +1028,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       recordAudit(db, {
         entityType: 'project',
         entityId: projectId,
-        entityLabel: `${existing.code} · ${existing.client_name}`,
+        entityLabel: `${existing.code} · ${decClient(existing)}`,
         action: 'logged',
         user,
         changes: diffFields(existing, {

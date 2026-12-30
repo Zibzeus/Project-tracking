@@ -493,8 +493,14 @@ try {
 
   const leaderDelProj = await apiJson(`/api/projects/${projectId}`, { method: 'DELETE', token: leaderToken });
   assert.equal(leaderDelProj.status, 403);
-  const leaderPutSettings = await apiJson('/api/settings', { method: 'PUT', token: leaderToken, body: { dailyHour: '08:00' } });
-  assert.equal(leaderPutSettings.status, 403);
+  const leaderGetSettings = await apiJson('/api/settings', { token: leaderToken });
+  assert.equal(leaderGetSettings.status, 200);
+  const leaderPutSettings = await apiJson('/api/settings', { method: 'PUT', token: leaderToken, body: { dailyHour: '07:30' } });
+  assert.equal(leaderPutSettings.status, 200);
+  const memberGetSettings = await apiJson('/api/settings', { token: rinaToken });
+  assert.equal(memberGetSettings.status, 403);
+  const memberPutSettings = await apiJson('/api/settings', { method: 'PUT', token: rinaToken, body: { dailyHour: '08:00' } });
+  assert.equal(memberPutSettings.status, 403);
   const leaderCreateUser = await apiJson('/api/users', {
     method: 'POST',
     token: leaderToken,
@@ -839,6 +845,125 @@ try {
   });
   assert.equal(projCritDel.status, 200);
   pass('Project criteria, custom stage feed, PoV logs & cross-module Audit Log RBAC verified');
+
+  // Post-Quantum Encryption (ML-KEM-1024 + X25519 + AES-256-GCM) verification at rest
+  const rinaProfile = await apiJson('/api/auth/profile', {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { whatsappPhone: '081234567890' },
+  });
+  assert.equal(rinaProfile.status, 200);
+  assert.equal(rinaProfile.data.user.whatsappPhone, '6281234567890');
+
+  const leaderProfile = await apiJson('/api/auth/profile', {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { whatsappPhone: '081299998888' },
+  });
+  assert.equal(leaderProfile.status, 200);
+
+  const usersAsRina = await apiJson('/api/users', { token: rinaToken });
+  const fajarAsRina = usersAsRina.data.users.find((u) => u.id === leaderLogin.data.user.id);
+  const rinaAsSelf = usersAsRina.data.users.find((u) => u.id === presales.data.user.id);
+  assert.equal(fajarAsRina.whatsappPhone, '');
+  assert.equal(fajarAsRina.hasWhatsapp, true);
+  assert.equal(rinaAsSelf.whatsappPhone, '6281234567890');
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const rawDb = new DatabaseSync(path.join(TMP_DATA, 'db.sqlite'), { readOnly: true });
+  const rawUser = rawDb.prepare('SELECT email, email_hash, whatsapp_phone FROM users WHERE id = ?').get(presales.data.user.id);
+  const rawProj = rawDb.prepare('SELECT client_name, partner_name FROM projects WHERE id = ?').get(projectId);
+  const rawPov = rawDb.prepare('SELECT customer_name FROM povs WHERE id = ?').get(povCustom.data.pov.id);
+  rawDb.close();
+  assert.ok(rawUser.email.startsWith('pqc1:'), 'users.email must be PQC encrypted');
+  assert.ok(rawUser.email_hash && rawUser.email_hash.length === 64, 'email_hash blind index must exist');
+  assert.ok(rawUser.whatsapp_phone.startsWith('pqc1:'), 'users.whatsapp_phone must be PQC encrypted');
+  assert.ok(rawProj.client_name.startsWith('pqc1:'), 'projects.client_name must be PQC encrypted');
+  assert.ok(rawPov.customer_name.startsWith('pqc1:'), 'povs.customer_name must be PQC encrypted');
+  pass('Post-Quantum ML-KEM-1024 + X25519 + AES-256-GCM PII encryption at-rest & masking verified');
+
+  // Mock WAHA WhatsApp gateway E2E verification
+  const httpMod = await import('node:http');
+  const waReceived = [];
+  const waServer = httpMod.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      waReceived.push({ url: req.url, auth: req.headers['x-api-key'], body: JSON.parse(raw || '{}') });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((r) => waServer.listen(0, '127.0.0.1', r));
+  const waPort = waServer.address().port;
+  try {
+    const waCfg = await apiJson('/api/settings', {
+      method: 'PUT',
+      token: leaderToken,
+      body: {
+        waEnabled: true,
+        waProvider: 'waha',
+        waApiUrl: `http://127.0.0.1:${waPort}`,
+        waApiToken: 'secret-waha-token-1234',
+        waSession: 'vti-session',
+        waGroupId: '120363999999@g.us',
+        waNotifyDaily: true,
+        waNotifyMonday: true,
+        waNotifyRequests: true,
+      },
+    });
+    assert.equal(waCfg.status, 200);
+    assert.equal(waCfg.data.hasWaApiToken, true);
+    assert.ok(waCfg.data.pqc && waCfg.data.pqc.enabled && waCfg.data.pqc.encryptedUsers >= 3);
+
+    const rawDb2 = new DatabaseSync(path.join(TMP_DATA, 'db.sqlite'), { readOnly: true });
+    const rawWaToken = rawDb2.prepare("SELECT value FROM app_settings WHERE key = 'wa_api_token'").get().value;
+    rawDb2.close();
+    assert.ok(rawWaToken.startsWith('pqc1:'), 'wa_api_token must be PQC encrypted');
+
+    const waTest = await apiJson('/api/settings/test-whatsapp', {
+      method: 'POST',
+      token: leaderToken,
+      body: { target: '081299998888' },
+    });
+    assert.equal(waTest.status, 200);
+    assert.ok(waReceived.some((m) => m.url === '/api/sendText' && m.auth === 'secret-waha-token-1234'));
+
+    const beforeReqCount = waReceived.length;
+    const q1Wa = await apiJson('/api/requests', {
+      method: 'POST',
+      token: rinaToken,
+      body: { title: 'Urgent WA Test', category: 'escalation', urgency: 'high', impact: 'high' },
+    });
+    assert.equal(q1Wa.status, 201);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(waReceived.length > beforeReqCount, 'Q1 request must trigger WA to leader');
+
+    const beforeDoneCount = waReceived.length;
+    const doneWa = await apiJson(`/api/requests/${q1Wa.data.request.id}`, {
+      method: 'PATCH',
+      token: leaderToken,
+      body: { status: 'done', leaderResponse: 'Sudah disetujui dan beres!' },
+    });
+    assert.equal(doneWa.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(waReceived.length > beforeDoneCount, 'Completed request must trigger WA to requester');
+    const doneMsg = waReceived.slice(beforeDoneCount).find((m) => m.body.chatId === '6281234567890@c.us');
+    assert.ok(doneMsg && doneMsg.body.text.includes('Sudah disetujui dan beres!'));
+
+    const beforeAiCount = waReceived.length;
+    const aiWa = await apiJson('/api/ai/generate', {
+      method: 'POST',
+      token: leaderToken,
+      body: { kind: 'monday_weekly', pushWebhook: true },
+    });
+    assert.equal(aiWa.status, 200);
+    assert.ok(waReceived.length > beforeAiCount, 'Monday Take Notes must trigger WA to group/leader');
+    assert.ok(waReceived.slice(beforeAiCount).some((m) => m.body.chatId === '120363999999@g.us'));
+    pass('WhatsApp multi-gateway (WAHA mock) verified for Test, Q1 Alert, Request Done & Monday Take Notes');
+  } finally {
+    await new Promise((r) => waServer.close(r));
+  }
 
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {

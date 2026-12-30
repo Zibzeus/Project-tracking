@@ -36,6 +36,7 @@ import { PostSalesDashboardView } from './components/PostSalesDashboardView';
 import { PovTrackerView } from './components/PovTrackerView';
 import { PresalesDashboardView } from './components/PresalesDashboardView';
 import { ProductHubView } from './components/ProductHubView';
+import { ProfileModal } from './components/ProfileModal';
 import { ProjectWorkspaceView } from './components/ProjectWorkspaceView';
 import { RequestsMatrixView } from './components/RequestsMatrixView';
 import { SettingsView } from './components/SettingsView';
@@ -83,6 +84,7 @@ export default function App() {
   });
   const [privacyMask, setPrivacyMask] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [quickUpdateMode, setQuickUpdateMode] = useState(false);
 
@@ -386,16 +388,22 @@ export default function App() {
             ) : null}
           </div>
 
-          <div className="user-pill hdr-hide-sm">
+          <button
+            type="button"
+            className="user-pill hdr-hide-sm"
+            onClick={() => setProfileOpen(true)}
+            title="Klik untuk membuka Profil & Nomor WhatsApp Saya"
+            style={{ cursor: 'pointer', background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
             <div className="avatar" aria-hidden="true">{initials(auth.user.name)}</div>
-            <div style={{ lineHeight: 1.15 }}>
+            <div style={{ lineHeight: 1.15, textAlign: 'start' }}>
               <div style={{ fontSize: 12, fontWeight: 600 }}>{auth.user.name.split(' ')[0]}</div>
               <div style={{ fontSize: 10, color: 'var(--muted)' }}>
                 {ROLE_LABELS[auth.user.role]}
                 {auth.user.secondaryRole ? ` + ${ROLE_LABELS[auth.user.secondaryRole]}` : ''}
               </div>
             </div>
-          </div>
+          </button>
         </div>
       </header>
 
@@ -501,30 +509,32 @@ export default function App() {
             ) : null}
           </button>
 
-          <div className="nav-section-label">Sistem</div>
-          <button type="button" className="nav-btn" aria-current={page === 'team' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('team')}>
-            <span className="nav-btn-inner">
-              {page === 'team' && !selectedProjectId ? <span className="nav-dot" /> : null}
-              <IconUsers size={16} />
-              Tim IT
-            </span>
-          </button>
           {isLeaderOrAdmin(auth.user) ? (
-            <button type="button" className="nav-btn" aria-current={page === 'audit' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('audit')}>
-              <span className="nav-btn-inner">
-                {page === 'audit' && !selectedProjectId ? <span className="nav-dot" /> : null}
-                <IconHistory size={16} />
-                Audit Log
-              </span>
-            </button>
+            <>
+              <div className="nav-section-label">Sistem</div>
+              <button type="button" className="nav-btn" aria-current={page === 'team' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('team')}>
+                <span className="nav-btn-inner">
+                  {page === 'team' && !selectedProjectId ? <span className="nav-dot" /> : null}
+                  <IconUsers size={16} />
+                  Tim IT
+                </span>
+              </button>
+              <button type="button" className="nav-btn" aria-current={page === 'audit' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('audit')}>
+                <span className="nav-btn-inner">
+                  {page === 'audit' && !selectedProjectId ? <span className="nav-dot" /> : null}
+                  <IconHistory size={16} />
+                  Audit Log
+                </span>
+              </button>
+              <button type="button" className="nav-btn" aria-current={page === 'settings' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('settings')}>
+                <span className="nav-btn-inner">
+                  {page === 'settings' && !selectedProjectId ? <span className="nav-dot" /> : null}
+                  <IconSettings size={16} />
+                  Pengaturan
+                </span>
+              </button>
+            </>
           ) : null}
-          <button type="button" className="nav-btn" aria-current={page === 'settings' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('settings')}>
-            <span className="nav-btn-inner">
-              {page === 'settings' && !selectedProjectId ? <span className="nav-dot" /> : null}
-              <IconSettings size={16} />
-              Pengaturan
-            </span>
-          </button>
 
           <div className="sidebar-footer">
             <button type="button" className="nav-btn" onClick={() => void handleLogout()}>
@@ -708,7 +718,7 @@ export default function App() {
             />
           ) : null}
 
-          {page === 'team' ? (
+          {page === 'team' && isLeaderOrAdmin(auth.user) ? (
             <TeamView
               currentUser={auth.user}
               users={users}
@@ -717,7 +727,7 @@ export default function App() {
             />
           ) : null}
 
-          {page === 'audit' ? (
+          {page === 'audit' && isLeaderOrAdmin(auth.user) ? (
             <AuditLogView
               user={auth.user}
               users={users}
@@ -725,7 +735,7 @@ export default function App() {
             />
           ) : null}
 
-          {page === 'settings' ? (
+          {page === 'settings' && isLeaderOrAdmin(auth.user) ? (
             <SettingsView
               user={auth.user}
               onProfileUpdated={(updated) => setAuth({ kind: 'ready', user: updated })}
@@ -756,6 +766,7 @@ export default function App() {
 
       <CommandPalette
         open={paletteOpen}
+        isLead={isLeaderOrAdmin(auth.user)}
         privacyMask={privacyMask}
         projects={projects}
         products={products}
@@ -779,6 +790,16 @@ export default function App() {
         onCreated={(id) => {
           void refreshAll();
           setSelectedProjectId(id);
+        }}
+      />
+
+      <ProfileModal
+        open={profileOpen}
+        user={auth.user}
+        onClose={() => setProfileOpen(false)}
+        onUpdated={(updated) => {
+          setAuth({ kind: 'ready', user: updated });
+          void refreshAll();
         }}
       />
     </div>

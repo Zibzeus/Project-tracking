@@ -27,6 +27,7 @@ export type NavPageKey =
 
 interface CommandPaletteProps {
   open: boolean;
+  isLead: boolean;
   privacyMask: boolean;
   projects: Project[];
   products: ProductItem[];
@@ -57,6 +58,7 @@ const PAGES: Array<{ key: NavPageKey; label: string; desc: string }> = [
 
 export function CommandPalette({
   open,
+  isLead,
   privacyMask,
   projects,
   products,
@@ -69,9 +71,14 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
 
+  const visiblePages = useMemo(
+    () => (isLead ? PAGES : PAGES.filter((p) => p.key !== 'team' && p.key !== 'audit' && p.key !== 'settings')),
+    [isLead]
+  );
+
   const matchedPages = useMemo(
-    () => PAGES.filter((p) => !q || p.label.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q)),
-    [q]
+    () => visiblePages.filter((p) => !q || `${p.label} ${p.desc}`.toLowerCase().includes(q)),
+    [visiblePages, q]
   );
 
   const matchedProjects = useMemo(

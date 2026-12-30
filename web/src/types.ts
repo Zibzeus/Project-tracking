@@ -10,6 +10,7 @@ export type AssignmentRole = 'pic' | 'sub_pic';
 export type DocCategory = 'proposal' | 'boq' | 'topologi' | 'sow' | 'bast' | 'lainnya';
 export type AiProvider = 'cloudflare' | 'ollama' | 'openai_compat' | 'local_summary';
 export type WebhookType = 'generic' | 'slack' | 'teams' | 'telegram';
+export type WaProvider = 'waha' | 'fonnte' | 'meta_cloud';
 export type BriefingKind = 'daily_personal' | 'daily_manager' | 'monday_weekly';
 export type LoadLevel = 'light' | 'optimal' | 'high' | 'overload';
 export type CoverageRisk = 'healthy' | 'single_se' | 'all_busy' | 'no_se';
@@ -42,6 +43,8 @@ export interface User {
   secondaryRole: UserRole | null;
   isActive: boolean;
   maxLoadCapacity: number;
+  hasWhatsapp?: boolean;
+  whatsappPhone?: string;
   createdAt: string;
   updatedAt: string;
   picActiveCount?: number;
@@ -387,6 +390,27 @@ export interface AppSettings {
   webhookType?: WebhookType;
   webhookChatId?: string;
   webhookEnabled?: boolean;
+  waEnabled?: boolean;
+  waProvider?: WaProvider;
+  waApiUrl?: string;
+  hasWaApiToken?: boolean;
+  waApiTokenMasked?: string;
+  waSession?: string;
+  waPhoneNumberId?: string;
+  waGroupId?: string;
+  waLeaderPhone?: string;
+  waNotifyDaily?: boolean;
+  waNotifyMonday?: boolean;
+  waNotifyRequests?: boolean;
+  pqc?: {
+    enabled: boolean;
+    algorithm: string;
+    nistStandard: string;
+    keyId: string;
+    encryptedUsers: number;
+    encryptedProjects: number;
+    encryptedPovs: number;
+  };
   storage: StorageInfo;
 }
 
@@ -558,6 +582,8 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; cls: string }>
   document_deleted: { label: 'Hapus Dok', cls: 'badge badge-danger' },
   criteria_updated: { label: 'Use Case', cls: 'badge badge-warn' },
   touched: { label: 'No Change', cls: 'badge badge-neutral' },
+  sent: { label: 'Terkirim', cls: 'badge badge-ok' },
+  failed: { label: 'Gagal', cls: 'badge badge-danger' },
 };
 
 export const AUDIT_ENTITY_LABELS: Record<string, string> = {
@@ -570,6 +596,7 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   request: 'Request Matrix',
   showcase: 'Showcase',
   sync_meeting: 'Sync Meeting',
+  whatsapp: 'WhatsApp',
 };
 
 export function hasRole(user: User, role: UserRole): boolean {

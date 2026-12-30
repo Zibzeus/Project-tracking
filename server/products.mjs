@@ -1,6 +1,7 @@
 import { diffFields, recordAudit } from './audit.mjs';
 import { requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
+import { decryptPii } from './pqc.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 import { computeDaysIdle, computeTeamWorkload } from './workload.mjs';
 
@@ -61,7 +62,7 @@ function listHydratedProducts(db) {
     specialistMap.get(s.product_id).push({
       userId: s.user_id,
       name: s.name,
-      email: s.email,
+      email: s.email ? decryptPii(s.email, `users:email:${s.user_id}`) : '',
       role: s.role,
       proficiency: s.proficiency,
       totalLoad: wl?.totalLoad ?? 0,
@@ -78,8 +79,8 @@ function listHydratedProducts(db) {
       id: p.id,
       code: p.code,
       title: p.title,
-      clientName: p.client_name,
-      partnerName: p.partner_name || '',
+      clientName: decryptPii(p.client_name, `projects:client:${p.id}`),
+      partnerName: p.partner_name ? decryptPii(p.partner_name, `projects:partner:${p.id}`) : '',
       track: p.track,
       stage: p.stage,
       status: p.status,

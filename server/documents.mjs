@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { recordAudit } from './audit.mjs';
 import { isLeaderOrAdmin, requireAuth } from './auth.mjs';
 import { config } from './config.mjs';
+import { decryptPii } from './pqc.mjs';
 import { canEditProject } from './projects.mjs';
 import { getDiskStats, HttpError, newId, nowIso, readJsonBody, sanitizeFilename, sendJson } from './utils.mjs';
 
@@ -210,7 +211,8 @@ export async function handleDocumentRoutes(db, req, res, pathname, searchParams)
       `).run(docId, projectId, user.id, session.category, session.version_note, session.original_name, storedName, session.mime_type, finalSize, now);
       db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, projectId);
       const projMeta = db.prepare('SELECT code, client_name FROM projects WHERE id = ?').get(projectId);
-      recordAudit(db, { entityType: 'project', entityId: projectId, entityLabel: projMeta ? `${projMeta.code} · ${projMeta.client_name}` : projectId, action: 'document_added', user, summary: `Mengunggah dokumen: ${session.original_name} (${session.category}).`, now });
+      const projLabel = projMeta ? `${projMeta.code} · ${decryptPii(projMeta.client_name, `projects:client:${projectId}`)}` : projectId;
+      recordAudit(db, { entityType: 'project', entityId: projectId, entityLabel: projLabel, action: 'document_added', user, summary: `Mengunggah dokumen: ${session.original_name} (${session.category}).`, now });
       db.prepare('DELETE FROM upload_sessions WHERE id = ?').run(uploadId);
       fs.rmSync(session.temp_path, { recursive: true, force: true });
 
@@ -273,7 +275,8 @@ export async function handleDocumentRoutes(db, req, res, pathname, searchParams)
     db.prepare('DELETE FROM project_documents WHERE id = ?').run(docId);
     fs.rmSync(filePath, { force: true });
     db.prepare('UPDATE projects SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, doc.project_id);
-    recordAudit(db, { entityType: 'project', entityId: doc.project_id, entityLabel: `${project.code} · ${project.client_name}`, action: 'document_deleted', user, summary: `Menghapus dokumen: ${doc.original_name}.`, now });
+    const projClient = decryptPii(project.client_name, `projects:client:${doc.project_id}`);
+    recordAudit(db, { entityType: 'project', entityId: doc.project_id, entityLabel: `${project.code} · ${projClient}`, action: 'document_deleted', user, summary: `Menghapus dokumen: ${doc.original_name}.`, now });
     sendJson(res, 200, { ok: true });
     return true;
   }

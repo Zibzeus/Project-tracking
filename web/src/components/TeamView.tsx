@@ -19,6 +19,7 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [whatsappPhone, setWhatsappPhone] = useState('');
   const [role, setRole] = useState<UserRole>('presales');
   const [secondaryRole, setSecondaryRole] = useState<UserRole | ''>('');
   const [maxCapacity, setMaxCapacity] = useState(5);
@@ -48,6 +49,7 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
       await api.createUser({
         name,
         email,
+        whatsappPhone,
         role,
         secondaryRole: secondaryRole || null,
         password,
@@ -72,6 +74,7 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
       const userProducts = Object.entries(prodMap).map(([productId, proficiency]) => ({ productId, proficiency }));
       await api.updateUser(editUser.id, {
         name,
+        whatsappPhone,
         role,
         secondaryRole: secondaryRole || null,
         maxLoadCapacity: maxCapacity,
@@ -145,6 +148,7 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
               setError(null);
               setName('');
               setEmail('');
+              setWhatsappPhone('');
               setRole('presales');
               setSecondaryRole('');
               setMaxCapacity(5);
@@ -180,6 +184,11 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
                 <th scope="row">
                   <div>{member.name}</div>
                   <div className="muted" style={{ fontSize: 11.5, fontWeight: 400 }}>{member.email}</div>
+                  <div style={{ marginTop: 2 }}>
+                    <span className={member.hasWhatsapp ? 'badge badge-ok' : 'badge badge-neutral'} style={{ fontSize: 10, padding: '1px 6px' }}>
+                      {member.hasWhatsapp ? 'WA aktif' : 'Belum ada WA'}
+                    </span>
+                  </div>
                 </th>
                 <td data-label="Role">
                   <div className="chip-list">
@@ -221,6 +230,7 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
                           setError(null);
                           setEditUser(member);
                           setName(member.name);
+                          setWhatsappPhone(member.whatsappPhone || '');
                           setRole(member.role);
                           setSecondaryRole(member.secondaryRole || '');
                           setMaxCapacity(member.maxLoadCapacity || 5);
@@ -256,8 +266,16 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
                 <input className="input" required minLength={2} value={name} onChange={(e) => setName(e.target.value)} />
               </label>
               <label className="field">
+                <span className="field-label">Nomor WhatsApp (terenkripsi PQC)</span>
+                <input className="input mono" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} placeholder="081234567890" />
+              </label>
+              <label className="field">
                 <span className="field-label">Email</span>
                 <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+              </label>
+              <label className="field">
+                <span className="field-label">Nomor WhatsApp (terenkripsi PQC)</span>
+                <input className="input mono" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} placeholder="081234567890" />
               </label>
               <label className="field">
                 <span className="field-label">Peran Tim Utama</span>
@@ -298,6 +316,10 @@ export function TeamView({ currentUser, users, products, onRefresh }: TeamViewPr
               <label className="field">
                 <span className="field-label">Nama Lengkap</span>
                 <input className="input" required minLength={2} value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+              <label className="field">
+                <span className="field-label">Nomor WhatsApp (terenkripsi PQC)</span>
+                <input className="input mono" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} placeholder="081234567890" />
               </label>
               <label className="field">
                 <span className="field-label">Peran Tim Utama</span>

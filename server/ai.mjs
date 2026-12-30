@@ -1,6 +1,7 @@
-import { isAdmin, isLeaderOrAdmin, requireAdmin, requireAuth } from './auth.mjs';
+import { isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { config } from './config.mjs';
 import { getSettingMap, setSetting } from './db.mjs';
+import { decryptPii, getPqcInfo } from './pqc.mjs';
 import {
   getDirSizeBytes,
   getDiskStats,
@@ -16,6 +17,7 @@ import {
 } from './utils.mjs';
 import { listExpiringPovs } from './pov_demo.mjs';
 import { listOpenPriorityRequests } from './requests.mjs';
+import { normalizeWaTarget, sendBriefingWhatsApp, sendWhatsAppMessage, WA_PROVIDERS } from './whatsapp.mjs';
 import { computeTeamWorkload } from './workload.mjs';
 
 const AI_PROVIDERS = ['cloudflare', 'ollama', 'openai_compat', 'local_summary'];
@@ -97,8 +99,8 @@ function collectProjectsContext(db, { kind, user, todayKey }) {
     return {
       code: row.code,
       title: row.title,
-      client: row.client_name,
-      partner: row.partner_name || '',
+      client: row.client_name ? decryptPii(row.client_name, `projects:client:${row.id}`) : '',
+      partner: row.partner_name ? decryptPii(row.partner_name, `projects:partner:${row.id}`) : '',
       track: row.track || 'presales',
       stage: row.stage || 'discovery',
       phase: row.phase,
@@ -376,7 +378,7 @@ async function callConfiguredAi(settings, prompt) {
   return { text: null, providerUsed: 'local_summary', warning: null };
 }
 
-export async function generateBriefing(db, { kind, user = null, periodKey = null, pushWebhook = false, force = false }) {
+export async function generateBriefing(db, { kind, user = null, periodKey = null, pushWebhook = false, pushWhatsApp = false, force = false }) {
   const settings = getSettingMap(db);
   const timezone = settings.schedule_timezone || config.defaultTimezone;
   const parts = getLocalDateParts(timezone);
@@ -463,6 +465,18 @@ export async function generateBriefing(db, { kind, user = null, periodKey = null
     }
   }
 
+  if ((pushWebhook || pushWhatsApp) && settings.wa_enabled === '1') {
+    try {
+      const waResults = await sendBriefingWhatsApp(db, { kind, user, briefing });
+      const failed = waResults.find((r) => !r.ok && !r.skipped);
+      if (failed) {
+        warning = warning ? `${warning} WA gagal: ${failed.error}` : `WA gagal: ${failed.error}`;
+      }
+    } catch (err) {
+      warning = warning ? `${warning} WA gagal: ${err.message}` : `WA gagal: ${err.message}`;
+    }
+  }
+
   return { briefing, skipped: false, warning };
 }
 
@@ -525,9 +539,12 @@ function formatBriefingRow(row) {
   };
 }
 
-function sanitizeSettingsResponse(settings) {
+function sanitizeSettingsResponse(db, settings) {
   const disk = getDiskStats(config.dataDir);
   const uploadsBytes = getDirSizeBytes(config.uploadsDir);
+  const encryptedUsers = db.prepare("SELECT COUNT(*) AS c FROM users WHERE email LIKE 'pqc1:%'").get().c;
+  const encryptedProjects = db.prepare("SELECT COUNT(*) AS c FROM projects WHERE client_name LIKE 'pqc1:%'").get().c;
+  const encryptedPovs = db.prepare("SELECT COUNT(*) AS c FROM povs WHERE customer_name LIKE 'pqc1:%'").get().c;
   return {
     aiProvider: settings.ai_provider || 'cloudflare',
     cfAccountId: settings.cf_account_id || '',
@@ -546,6 +563,24 @@ function sanitizeSettingsResponse(settings) {
     webhookType: settings.webhook_type || 'generic',
     webhookChatId: settings.webhook_chat_id || '',
     webhookEnabled: settings.webhook_enabled === '1',
+    waEnabled: settings.wa_enabled === '1',
+    waProvider: settings.wa_provider || 'waha',
+    waApiUrl: settings.wa_api_url || '',
+    hasWaApiToken: Boolean(settings.wa_api_token),
+    waApiTokenMasked: maskSecret(settings.wa_api_token),
+    waSession: settings.wa_session || 'default',
+    waPhoneNumberId: settings.wa_phone_number_id || '',
+    waGroupId: settings.wa_group_id || '',
+    waLeaderPhone: settings.wa_leader_phone || '',
+    waNotifyDaily: settings.wa_notify_daily !== '0',
+    waNotifyMonday: settings.wa_notify_monday !== '0',
+    waNotifyRequests: settings.wa_notify_requests !== '0',
+    pqc: {
+      ...getPqcInfo(),
+      encryptedUsers: Number(encryptedUsers),
+      encryptedProjects: Number(encryptedProjects),
+      encryptedPovs: Number(encryptedPovs),
+    },
     storage: {
       totalBytes: disk.totalBytes,
       freeBytes: disk.freeBytes,
@@ -649,26 +684,15 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
 
   if (req.method === 'GET' && pathname === '/api/settings') {
     const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
     const settings = getSettingMap(db);
-    if (!isAdmin(user)) {
-      const disk = getDiskStats(config.dataDir);
-      sendJson(res, 200, {
-        limited: true,
-        aiProvider: settings.ai_provider || 'cloudflare',
-        scheduleTimezone: settings.schedule_timezone || config.defaultTimezone,
-        dailyHour: settings.daily_hour || '07:30',
-        mondayHour: settings.monday_hour || '07:30',
-        storage: { totalBytes: disk.totalBytes, freeBytes: disk.freeBytes, usedBytes: disk.usedBytes },
-      });
-      return true;
-    }
-    sendJson(res, 200, sanitizeSettingsResponse(settings));
+    sendJson(res, 200, sanitizeSettingsResponse(db, settings));
     return true;
   }
 
   if (req.method === 'PUT' && pathname === '/api/settings') {
     const { user } = requireAuth(db, req);
-    requireAdmin(user);
+    requireLeaderOrAdmin(user);
     const body = await readJsonBody(req);
 
     if (body.aiProvider !== undefined) {
@@ -739,14 +763,82 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
     if (body.webhookEnabled !== undefined) {
       setSetting(db, 'webhook_enabled', body.webhookEnabled ? '1' : '0');
     }
+    if (body.waEnabled !== undefined) {
+      setSetting(db, 'wa_enabled', body.waEnabled ? '1' : '0');
+    }
+    if (body.waProvider !== undefined) {
+      if (!WA_PROVIDERS.includes(body.waProvider)) {
+        throw new HttpError(400, 'Provider WhatsApp tidak valid.');
+      }
+      setSetting(db, 'wa_provider', body.waProvider);
+    }
+    if (body.waApiUrl !== undefined) {
+      const trimmed = String(body.waApiUrl || '').trim();
+      if (trimmed) {
+        const provider = body.waProvider || getSettingMap(db).wa_provider || 'waha';
+        const safe = await validateExternalUrl(trimmed, { allowLoopback: provider === 'waha' });
+        setSetting(db, 'wa_api_url', safe);
+      } else {
+        setSetting(db, 'wa_api_url', '');
+      }
+    }
+    if (body.clearWaApiToken) {
+      setSetting(db, 'wa_api_token', '');
+    } else if (typeof body.waApiToken === 'string' && body.waApiToken.trim()) {
+      setSetting(db, 'wa_api_token', body.waApiToken.trim());
+    }
+    if (body.waSession !== undefined) {
+      setSetting(db, 'wa_session', String(body.waSession || 'default').trim() || 'default');
+    }
+    if (body.waPhoneNumberId !== undefined) {
+      setSetting(db, 'wa_phone_number_id', String(body.waPhoneNumberId || '').trim());
+    }
+    if (body.waGroupId !== undefined) {
+      setSetting(db, 'wa_group_id', String(body.waGroupId || '').trim());
+    }
+    if (body.waLeaderPhone !== undefined) {
+      const raw = String(body.waLeaderPhone || '').trim();
+      setSetting(db, 'wa_leader_phone', raw ? (normalizeWaTarget(raw) || raw) : '');
+    }
+    if (body.waNotifyDaily !== undefined) {
+      setSetting(db, 'wa_notify_daily', body.waNotifyDaily ? '1' : '0');
+    }
+    if (body.waNotifyMonday !== undefined) {
+      setSetting(db, 'wa_notify_monday', body.waNotifyMonday ? '1' : '0');
+    }
+    if (body.waNotifyRequests !== undefined) {
+      setSetting(db, 'wa_notify_requests', body.waNotifyRequests ? '1' : '0');
+    }
 
-    sendJson(res, 200, sanitizeSettingsResponse(getSettingMap(db)));
+    sendJson(res, 200, sanitizeSettingsResponse(db, getSettingMap(db)));
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/settings/test-whatsapp') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const body = await readJsonBody(req);
+    const settings = getSettingMap(db);
+    const target = String(body.target || settings.wa_group_id || user.whatsappPhone || settings.wa_leader_phone || '').trim();
+    if (!target) {
+      throw new HttpError(400, 'Masukkan nomor WA / Grup ID tujuan untuk pengetesan.');
+    }
+    const result = await sendWhatsAppMessage(db, { ...settings, wa_enabled: '1' }, {
+      target,
+      text: `Tes koneksi WhatsApp dari *Virtus SE Hub* berhasil.\nProvider: ${settings.wa_provider || 'waha'}\nWaktu: ${new Date().toISOString()}`,
+      actor: user,
+      contextLabel: 'Tes WhatsApp',
+    });
+    if (!result.ok) {
+      throw new HttpError(502, `Gagal mengirim pesan tes WA: ${result.error || result.reason}`);
+    }
+    sendJson(res, 200, result);
     return true;
   }
 
   if (req.method === 'POST' && pathname === '/api/settings/test-webhook') {
     const { user } = requireAuth(db, req);
-    requireAdmin(user);
+    requireLeaderOrAdmin(user);
     const settings = getSettingMap(db);
     if (!settings.webhook_url) {
       throw new HttpError(400, 'URL Webhook belum dikonfigurasi.');
@@ -758,7 +850,7 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
 
   if (req.method === 'POST' && pathname === '/api/settings/test-ai') {
     const { user } = requireAuth(db, req);
-    requireAdmin(user);
+    requireLeaderOrAdmin(user);
     const settings = getSettingMap(db);
     const aiOut = await callConfiguredAi(
       settings,

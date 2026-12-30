@@ -1,6 +1,25 @@
 import { diffFields, recordAudit } from './audit.mjs';
 import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
+import { config } from './config.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+import { notifyLeaderUrgentRequest, notifyRequesterCompleted } from './whatsapp.mjs';
+
+function todayKeyJakarta() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: config.defaultTimezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function isDueSoon(dateStr) {
+  if (!dateStr) return false;
+  const todayMs = new Date(`${todayKeyJakarta()}T00:00:00Z`).getTime();
+  const dueMs = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`).getTime();
+  if (Number.isNaN(dueMs)) return false;
+  return Math.round((dueMs - todayMs) / 86400000) <= 1;
+}
 
 export const REQUEST_CATEGORIES = [
   'resource_backup',
@@ -193,7 +212,16 @@ export async function handleRequestRoutes(db, req, res, pathname) {
     `).run(id, code, title, description, category, urgency, impact, projectId, productId, user.id, user.id, now, now);
 
     recordAudit(db, { entityType: 'request', entityId: id, entityLabel: `${code} · ${title}`, action: 'created', user, summary: `Request diajukan (${computeQuadrant(urgency, impact)}).`, now });
-    sendJson(res, 201, { request: fetchRequestById(db, id) });
+    const createdReq = fetchRequestById(db, id);
+    if (createdReq && (createdReq.quadrant === 'Q1' || (urgency === 'high' && isDueSoon(dueDate)))) {
+      db.prepare('UPDATE team_requests SET wa_urgent_notified_date = ? WHERE id = ?').run(todayKeyJakarta(), id);
+      void notifyLeaderUrgentRequest(
+        db,
+        createdReq,
+        createdReq.quadrant === 'Q1' ? 'Request Q1 (High Impact & High Urgency) baru masuk!' : 'Request urgensi tinggi mendekati jadwal!'
+      );
+    }
+    sendJson(res, 201, { request: createdReq });
     return true;
   }
 
@@ -294,7 +322,11 @@ export async function handleRequestRoutes(db, req, res, pathname) {
         now,
       });
 
-      sendJson(res, 200, { request: fetchRequestById(db, requestId) });
+      const updatedReq = fetchRequestById(db, requestId);
+      if (updatedReq && nextStatus === 'done' && (existing.status !== 'done' || nextResponse !== existing.leader_response)) {
+        void notifyRequesterCompleted(db, updatedReq, user.name);
+      }
+      sendJson(res, 200, { request: updatedReq });
       return true;
     }
 

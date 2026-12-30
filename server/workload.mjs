@@ -1,5 +1,6 @@
 import { requireAuth } from './auth.mjs';
 import { config } from './config.mjs';
+import { decryptPii } from './pqc.mjs';
 import { sendJson } from './utils.mjs';
 
 const ROLE_WEIGHT = {
@@ -114,7 +115,7 @@ export function computeTeamWorkload(db) {
     memberBuckets.set(u.id, {
       userId: u.id,
       name: u.name,
-      email: u.email,
+      email: u.email ? decryptPii(u.email, `users:email:${u.id}`) : '',
       role: u.role,
       secondaryRole: u.secondary_role || null,
       maxLoadCapacity: cap,
@@ -142,8 +143,8 @@ export function computeTeamWorkload(db) {
         id: p.id,
         code: p.code,
         title: p.title,
-        clientName: p.client_name,
-        partnerName: p.partner_name || '',
+        clientName: decryptPii(p.client_name, `projects:client:${p.id}`),
+        partnerName: p.partner_name ? decryptPii(p.partner_name, `projects:partner:${p.id}`) : '',
         track: p.track,
         stage: p.stage,
         status: p.status,
@@ -173,8 +174,8 @@ export function computeTeamWorkload(db) {
         projectId: p.id,
         code: p.code,
         title: p.title,
-        clientName: p.client_name,
-        partnerName: p.partner_name || '',
+        clientName: decryptPii(p.client_name, `projects:client:${p.id}`),
+        partnerName: p.partner_name ? decryptPii(p.partner_name, `projects:partner:${p.id}`) : '',
         track: p.track,
         stage: p.stage,
         status: p.status,

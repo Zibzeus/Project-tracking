@@ -101,7 +101,7 @@ export const api = {
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
-  updateProfile: (payload: { name?: string; currentPassword?: string; newPassword?: string }) =>
+  updateProfile: (payload: { name?: string; whatsappPhone?: string; currentPassword?: string; newPassword?: string }) =>
     request<{ user: User }>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -113,6 +113,7 @@ export const api = {
   createUser: (payload: {
     name: string;
     email: string;
+    whatsappPhone?: string;
     role: UserRole;
     secondaryRole?: UserRole | null;
     password: string;
@@ -128,6 +129,7 @@ export const api = {
     userId: string,
     payload: {
       name?: string;
+      whatsappPhone?: string;
       role?: UserRole;
       secondaryRole?: UserRole | null;
       isActive?: boolean;
@@ -477,6 +479,12 @@ export const api = {
     ),
 
   testWebhook: () => request<{ ok: boolean }>('/api/settings/test-webhook', { method: 'POST' }),
+
+  testWhatsApp: (target?: string) =>
+    request<{ ok: boolean; provider: string; targetMasked: string }>('/api/settings/test-whatsapp', {
+      method: 'POST',
+      body: JSON.stringify({ target: target || '' }),
+    }),
 
   listDemoUnits: (signal?: AbortSignal) => request<DemoUnitsResponse>('/api/demo-units', { signal }),
   createDemoUnit: (payload: Record<string, unknown>) => request<{ unit: DemoUnit }>('/api/demo-units', { method: 'POST', body: JSON.stringify(payload) }),

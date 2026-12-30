@@ -34,6 +34,9 @@ const dataDir = path.resolve(ROOT_DIR, process.env.DATA_DIR || './data');
 const uploadsDir = path.join(dataDir, 'uploads');
 const tmpUploadsDir = path.join(dataDir, 'tmp-uploads');
 const dbPath = path.join(dataDir, 'db.sqlite');
+const pqcKeyPath = process.env.PQC_KEY_PATH
+  ? path.resolve(process.env.PQC_KEY_PATH)
+  : path.join(dataDir, 'pqc-master.key.json');
 const webDistDir = path.join(ROOT_DIR, 'web', 'dist');
 
 const corsOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
@@ -49,6 +52,7 @@ export const config = {
   uploadsDir,
   tmpUploadsDir,
   dbPath,
+  pqcKeyPath,
   webDistDir,
   corsOrigins,
   cookieSecure: process.env.COOKIE_SECURE === '1',

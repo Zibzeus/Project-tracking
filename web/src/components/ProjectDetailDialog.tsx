@@ -18,6 +18,7 @@ import {
   type ProjectPriority,
   type ProjectStage,
   type ProjectStatus,
+  type SizingQuote,
   STAGE_LABELS,
   stagesForTrack,
   STATUS_LABELS,
@@ -26,6 +27,7 @@ import {
 } from '../types';
 import { IconArrowRight, IconDownload, IconFile, IconTrash, IconUpload } from './Icons';
 import { ModalDialog } from './ModalDialog';
+import { exportBomCsv } from './SizingHubView';
 
 interface ProjectDetailDialogProps {
   projectId: string | null;
@@ -51,7 +53,8 @@ export function ProjectDetailDialog({
   onDeleted,
 }: ProjectDetailDialogProps) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  const [tab, setTab] = useState<'overview' | 'updates' | 'documents'>('overview');
+  const [projectQuotes, setProjectQuotes] = useState<SizingQuote[]>([]);
+  const [tab, setTab] = useState<'overview' | 'updates' | 'documents' | 'bom'>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -131,6 +134,9 @@ export function ProjectDetailDialog({
         setError(err instanceof Error ? err.message : 'Gagal memuat detail project.');
       })
       .finally(() => setLoading(false));
+    api.listSizingQuotes(projectId, controller.signal)
+      .then((res) => setProjectQuotes(res.quotes))
+      .catch(() => setProjectQuotes([]));
     return () => controller.abort();
   }, [projectId]);
 
@@ -429,6 +435,9 @@ export function ProjectDetailDialog({
                 <button type="button" role="tab" className="tab-btn" aria-selected={tab === 'documents'} onClick={() => setTab('documents')}>
                   Dokumen Lokal ({detail.documents.length})
                 </button>
+                <button type="button" role="tab" className="tab-btn" aria-selected={tab === 'bom'} onClick={() => setTab('bom')}>
+                  BOM &amp; Sizing ({projectQuotes.length})
+                </button>
               </div>
 
               {tab === 'overview' ? (
@@ -711,6 +720,42 @@ export function ProjectDetailDialog({
                         );
                       })}
                     </div>
+                  )}
+                </div>
+              ) : null}
+
+              {tab === 'bom' ? (
+                <div className="form-stack">
+                  {projectQuotes.length === 0 ? (
+                    <div className="empty-state" style={{ padding: '22px 12px' }}>
+                      Belum ada BOM / VM Sizing quote tertaut ke project ini. Buat dari menu <strong>BOM &amp; VM Sizing</strong> lalu tautkan ke <span className="mono">{detail.project.code}</span>.
+                    </div>
+                  ) : (
+                    projectQuotes.map((q) => (
+                      <div key={q.id} className="card form-stack" style={{ padding: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          <div>
+                            <strong>{q.title}</strong>{' '}
+                            <span className="mono muted">{q.code}</span>{' '}
+                            <span className="badge badge-neutral">v{q.versionNum}</span>{' '}
+                            {q.isPrimary ? <span className="badge badge-ok">Primary</span> : null}
+                          </div>
+                          <button type="button" className="btn btn-sm" onClick={() => exportBomCsv(`${q.code}-${q.title}`, q.bomItems)}>
+                            <IconDownload size={14} /> CSV
+                          </button>
+                        </div>
+                        {q.bomItems.length > 0 ? (
+                          <div className="list-stack">
+                            {q.bomItems.map((it, idx) => (
+                              <div key={idx} className="list-row" style={{ padding: '6px 10px', fontSize: 12 }}>
+                                <span><strong className="mono">{it.sku}</strong> — {it.description}</span>
+                                <span className="muted num">{it.qty}× · {it.term}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))
                   )}
                 </div>
               ) : null}

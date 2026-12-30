@@ -12,13 +12,24 @@ import type {
   ProjectPriority,
   ProjectStage,
   ProjectStatus,
+  CriteriaStatus,
+  DemoUnit,
+  DemoUnitsResponse,
+  MatrixLevel,
+  PovItem,
   ProjectTrack,
+  QuoteType,
   RequestCategory,
   RequestStatus,
   RequestsResponse,
-  MatrixLevel,
+  ShowcaseItem,
+  SizingQuote,
+  SyncActionItem,
+  SyncMeeting,
   TeamRequestItem,
   User,
+  BomSkuItem,
+  VmSpecs,
   UserRole,
   WorkloadResponse,
 } from './types';
@@ -431,4 +442,92 @@ export const api = {
     ),
 
   testWebhook: () => request<{ ok: boolean }>('/api/settings/test-webhook', { method: 'POST' }),
+
+  listDemoUnits: (signal?: AbortSignal) => request<DemoUnitsResponse>('/api/demo-units', { signal }),
+  createDemoUnit: (payload: Record<string, unknown>) => request<{ unit: DemoUnit }>('/api/demo-units', { method: 'POST', body: JSON.stringify(payload) }),
+  updateDemoUnit: (id: string, payload: Record<string, unknown>) => request<{ unit: DemoUnit }>(`/api/demo-units/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteDemoUnit: (id: string) => request<{ ok: boolean }>(`/api/demo-units/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listPovs: (signal?: AbortSignal) => request<{ povs: PovItem[] }>('/api/povs', { signal }),
+  createPov: (payload: Record<string, unknown>) => request<{ pov: PovItem }>('/api/povs', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePov: (id: string, payload: Record<string, unknown>) => request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePov: (id: string) => request<{ ok: boolean }>(`/api/povs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addPovCriteria: (povId: string, payload: { title: string; status?: CriteriaStatus }) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria`, { method: 'POST', body: JSON.stringify(payload) }),
+  updatePovCriteria: (povId: string, cid: string, payload: { status?: CriteriaStatus; title?: string; notes?: string }) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria/${encodeURIComponent(cid)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePovCriteria: (povId: string, cid: string) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria/${encodeURIComponent(cid)}`, { method: 'DELETE' }),
+  logPovUpdate: (povId: string, payload: { note: string; nextAction?: string }) =>
+    request<{ pov: PovItem; syncedToProject: boolean }>(`/api/povs/${encodeURIComponent(povId)}/log`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  listSizingQuotes: (projectId?: string, signal?: AbortSignal) =>
+    request<{ quotes: SizingQuote[] }>(`/api/sizing${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, { signal }),
+  createSizingQuote: (payload: {
+    projectId?: string | null;
+    productId?: string | null;
+    title: string;
+    quoteType: QuoteType;
+    isPrimary?: boolean;
+    bomItems: BomSkuItem[];
+    vmSpecs: VmSpecs;
+    notes?: string;
+  }) => request<{ quote: SizingQuote }>('/api/sizing', { method: 'POST', body: JSON.stringify(payload) }),
+  updateSizingQuote: (id: string, payload: Record<string, unknown>) =>
+    request<{ quote: SizingQuote }>(`/api/sizing/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteSizingQuote: (id: string) => request<{ ok: boolean }>(`/api/sizing/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listShowcase: (signal?: AbortSignal) => request<{ items: ShowcaseItem[] }>('/api/showcase', { signal }),
+  createShowcaseLink: (payload: { title: string; description?: string; productId?: string | null; tags?: string; externalUrl: string }) =>
+    request<{ item: ShowcaseItem }>('/api/showcase/link', { method: 'POST', body: JSON.stringify(payload) }),
+  uploadShowcaseChunked: async (
+    file: File,
+    meta: { title: string; description?: string; productId?: string | null; tags?: string },
+    onProgress?: (pct: number) => void
+  ): Promise<ShowcaseItem> => {
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+    const init = await request<{ uploadId: string }>('/api/showcase/upload/init', {
+      method: 'POST',
+      body: JSON.stringify({ ...meta, fileName: file.name, mimeType: file.type || 'application/octet-stream', totalSize: file.size, totalChunks }),
+    });
+    const token = getStoredToken();
+    for (let i = 0; i < totalChunks; i += 1) {
+      const start = i * CHUNK_SIZE_BYTES;
+      const blob = file.slice(start, Math.min(file.size, start + CHUNK_SIZE_BYTES));
+      const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      const res = await fetch(buildApiUrl(`/api/showcase/upload/chunk/${encodeURIComponent(init.uploadId)}/${i}`), {
+        method: 'PUT', headers, body: blob, credentials: 'include',
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => null);
+        throw new Error(d?.error || `Gagal upload chunk ${i + 1}.`);
+      }
+      onProgress?.(Math.round(((i + 1) / totalChunks) * 100));
+    }
+    const done = await request<{ item: ShowcaseItem }>(`/api/showcase/upload/complete/${encodeURIComponent(init.uploadId)}`, { method: 'POST' });
+    return done.item;
+  },
+  fetchShowcaseBlob: async (id: string, inline: boolean): Promise<Blob> => {
+    const token = getStoredToken();
+    const headers = new Headers();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const res = await fetch(buildApiUrl(`/api/showcase/${encodeURIComponent(id)}/download${inline ? '?inline=1' : ''}`), { headers, credentials: 'include' });
+    if (!res.ok) throw new Error('Gagal mengunduh file showcase.');
+    return res.blob();
+  },
+  deleteShowcase: (id: string) => request<{ ok: boolean }>(`/api/showcase/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listSyncMeetings: (signal?: AbortSignal) => request<{ meetings: SyncMeeting[] }>('/api/sync-meetings', { signal }),
+  createSyncMeeting: (payload: { title: string; meetingDate: string; deckUrl?: string; summary?: string }) =>
+    request<{ meeting: SyncMeeting }>('/api/sync-meetings', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSyncMeeting: (id: string) => request<{ ok: boolean }>(`/api/sync-meetings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addSyncItem: (meetingId: string, payload: { title: string; ownerId?: string | null; customerName?: string; projectId?: string | null; dueDate?: string | null }) =>
+    request<{ meeting: SyncMeeting }>(`/api/sync-meetings/${encodeURIComponent(meetingId)}/items`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateSyncItem: (meetingId: string, itemId: string, payload: Partial<Pick<SyncActionItem, 'title' | 'isDone'>>) =>
+    request<{ meeting: SyncMeeting }>(`/api/sync-meetings/${encodeURIComponent(meetingId)}/items/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteSyncItem: (meetingId: string, itemId: string) =>
+    request<{ meeting: SyncMeeting }>(`/api/sync-meetings/${encodeURIComponent(meetingId)}/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' }),
+  importMondayToMeeting: (meetingId: string) =>
+    request<{ importedCount: number; meeting: SyncMeeting }>(`/api/sync-meetings/${encodeURIComponent(meetingId)}/import-monday`, { method: 'POST' }),
 };

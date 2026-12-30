@@ -6,10 +6,14 @@ import { handleAuthRoutes, handleTeamRoutes } from './auth.mjs';
 import { config } from './config.mjs';
 import { closeDb, getDb } from './db.mjs';
 import { cleanupStaleUploads, handleDocumentRoutes, removeProjectFiles } from './documents.mjs';
+import { handlePovDemoRoutes } from './pov_demo.mjs';
 import { handleProductRoutes } from './products.mjs';
 import { handleProjectRoutes } from './projects.mjs';
 import { handleRequestRoutes } from './requests.mjs';
 import { startScheduler, stopScheduler } from './scheduler.mjs';
+import { handleShowcaseRoutes } from './showcase.mjs';
+import { handleSizingRoutes } from './sizing.mjs';
+import { handleSyncHubRoutes } from './sync_hub.mjs';
 import { getDiskStats, HttpError, sendJson } from './utils.mjs';
 import { handleWorkloadRoutes } from './workload.mjs';
 
@@ -109,6 +113,10 @@ const server = http.createServer(async (req, res) => {
         (await handleTeamRoutes(db, req, res, pathname)) ||
         (await handleProductRoutes(db, req, res, pathname)) ||
         (await handleRequestRoutes(db, req, res, pathname)) ||
+        (await handlePovDemoRoutes(db, req, res, pathname)) ||
+        (await handleSizingRoutes(db, req, res, pathname, searchParams)) ||
+        (await handleShowcaseRoutes(db, req, res, pathname, searchParams)) ||
+        (await handleSyncHubRoutes(db, req, res, pathname)) ||
         (await handleWorkloadRoutes(db, req, res, pathname)) ||
         (await handleProjectRoutes(db, req, res, pathname, searchParams, removeProjectFiles)) ||
         (await handleDocumentRoutes(db, req, res, pathname, searchParams)) ||

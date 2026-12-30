@@ -572,6 +572,135 @@ try {
   assert.equal(listReqs.data.summary.q4Open, 1);
   pass('Team Request 2x2 Matrix (Q1-Q4, triage, delegation, RBAC 403) verified');
 
+  // Starter products CrowdStrike & ExtraHop seeded
+  const prodsCheck = await apiJson('/api/products', { token: managerToken });
+  const prodNames = prodsCheck.data.products.map((p) => p.name);
+  assert.ok(prodNames.includes('CrowdStrike') && prodNames.includes('ExtraHop'));
+  pass('Starter products CrowdStrike & ExtraHop seeded idempotently');
+
+  // Demo Unit <-> PoV auto-sync + Success Criteria + Execution Log sync to Opportunity
+  const unitRes = await apiJson('/api/demo-units', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'EDA 1200v Demo', model: 'EDA 1200v', serialNumber: 'SN-EH-001', productId: 'prod-extrahop', location: 'Jakarta' },
+  });
+  assert.equal(unitRes.status, 201);
+  const unitId = unitRes.data.unit.id;
+
+  const povRes = await apiJson('/api/povs', {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      customerName: 'PT Maju Bersama',
+      projectId,
+      productId: 'prod-extrahop',
+      platform: 'Reveal(x) 360',
+      demoUnitId: unitId,
+      licenseExpiry: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      criteria: ['Data feed aktif'],
+    },
+  });
+  assert.equal(povRes.status, 201);
+  const povId = povRes.data.pov.id;
+
+  const unitsAfterAssign = await apiJson('/api/demo-units', { token: managerToken });
+  assert.equal(unitsAfterAssign.data.units.find((u) => u.id === unitId).status, 'on_pov');
+
+  const logPov = await apiJson(`/api/povs/${povId}/log`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { note: 'Sensor connected & detections verified.', nextAction: 'Jadwalkan wrap-up' },
+  });
+  assert.equal(logPov.status, 200);
+  assert.equal(logPov.data.syncedToProject, true);
+
+  const closePov = await apiJson(`/api/povs/${povId}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { status: 'won', resultNotes: 'PoV berhasil!' },
+  });
+  assert.equal(closePov.status, 200);
+  const unitsAfterClose = await apiJson('/api/demo-units', { token: managerToken });
+  assert.equal(unitsAfterClose.data.units.find((u) => u.id === unitId).status, 'ready');
+  pass('Demo Unit <-> PoV auto-sync (assign -> on_pov -> log sync -> close -> ready) verified');
+
+  // BOM SKU + VM Sizing versioned quotes (v1 -> v2 primary switch)
+  const q1 = await apiJson('/api/sizing', {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      projectId,
+      productId: 'prod-extrahop',
+      title: 'BOM v1',
+      quoteType: 'combined',
+      isPrimary: true,
+      bomItems: [{ sku: 'EH-RX360-NDR', description: 'NDR', vendor: 'ExtraHop', category: 'NDR', qty: 1, term: '12 bulan', notes: '' }],
+      vmSpecs: { overhead10: true, hostVcpu: 32, hostRamGb: 128, hostDiskGb: 4000, rows: [] },
+    },
+  });
+  const q2 = await apiJson('/api/sizing', {
+    method: 'POST',
+    token: rinaToken,
+    body: {
+      projectId,
+      productId: 'prod-crowdstrike',
+      title: 'BOM v2',
+      quoteType: 'bom',
+      isPrimary: true,
+      bomItems: [{ sku: 'CS-FALCON-XDR', description: 'XDR', vendor: 'CrowdStrike', category: 'XDR', qty: 500, term: '12 bulan', notes: '' }],
+      vmSpecs: {},
+    },
+  });
+  assert.equal(q1.status, 201);
+  assert.equal(q2.data.quote.versionNum, 2);
+  const quotesCheck = await apiJson(`/api/sizing?projectId=${projectId}`, { token: rinaToken });
+  assert.equal(quotesCheck.data.quotes.filter((q) => q.isPrimary).length, 1);
+  assert.equal(quotesCheck.data.quotes.find((q) => q.isPrimary).id, q2.data.quote.id);
+  pass('BOM SKU & VM Sizing versioning + Primary switch verified');
+
+  // Content Showcase link SSRF check + chunked file upload + HTML forced attachment
+  const scSsrf = await apiJson('/api/showcase/link', {
+    method: 'POST',
+    token: rinaToken,
+    body: { title: 'Bad Link', externalUrl: 'http://169.254.169.254/' },
+  });
+  assert.equal(scSsrf.status, 400);
+
+  const scInit = await apiJson('/api/showcase/upload/init', {
+    method: 'POST',
+    token: rinaToken,
+    body: { title: 'Demo HTML', fileName: 'demo.html', mimeType: 'text/html', totalSize: 20, totalChunks: 1, productId: 'prod-crowdstrike' },
+  });
+  assert.equal(scInit.status, 201);
+  const scChunk = await fetch(`${BASE}/api/showcase/upload/chunk/${scInit.data.uploadId}/0`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${rinaToken}`, 'Content-Type': 'application/octet-stream' },
+    body: Buffer.from('<h1>Demo Page</h1>\n'),
+  });
+  assert.equal(scChunk.status, 200);
+  const scDone = await apiJson(`/api/showcase/upload/complete/${scInit.data.uploadId}`, { method: 'POST', token: rinaToken });
+  assert.equal(scDone.status, 201);
+  const scDl = await fetch(`${BASE}/api/showcase/${scDone.data.item.id}/download?inline=1`, {
+    headers: { Authorization: `Bearer ${rinaToken}` },
+  });
+  assert.match(scDl.headers.get('content-disposition') || '', /^attachment;/i);
+  await apiJson(`/api/showcase/${scDone.data.item.id}`, { method: 'DELETE', token: rinaToken });
+  pass('Content Showcase SSRF block, chunked upload, HTML forced attachment & delete verified');
+
+  // Biweekly Sync meeting + import Monday Take Notes AI
+  const mtg = await apiJson('/api/sync-meetings', {
+    method: 'POST',
+    token: leaderToken,
+    body: { title: 'Biweekly SE Sync #1', meetingDate: '2026-12-30', summary: 'Review pipeline & PoV' },
+  });
+  assert.equal(mtg.status, 201);
+  const imported = await apiJson(`/api/sync-meetings/${mtg.data.meeting.id}/import-monday`, {
+    method: 'POST',
+    token: leaderToken,
+  });
+  assert.equal(imported.status, 200);
+  pass('Biweekly Sync Hub meeting & Monday AI import verified');
+
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {
   await stopServer(serverProc);

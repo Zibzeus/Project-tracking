@@ -171,6 +171,149 @@ CREATE TABLE IF NOT EXISTS team_requests (
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_requests_status ON team_requests(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS demo_units (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  serial_number TEXT UNIQUE NOT NULL,
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  owner TEXT NOT NULL DEFAULT 'Virtus Pool',
+  status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','on_pov','booked','maintenance')),
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  pic_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  location TEXT NOT NULL DEFAULT 'Office Jakarta',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS demo_unit_history (
+  id TEXT PRIMARY KEY,
+  unit_id TEXT NOT NULL REFERENCES demo_units(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  status_snapshot TEXT NOT NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS povs (
+  id TEXT PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL,
+  partner_name TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  modules_json TEXT NOT NULL DEFAULT '[]',
+  stage TEXT NOT NULL DEFAULT 'pre_pov',
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','won','lost','cancelled')),
+  lead_by TEXT NOT NULL DEFAULT 'joint' CHECK(lead_by IN ('joint','disti','vendor')),
+  engagement TEXT NOT NULL DEFAULT 'high' CHECK(engagement IN ('high','waiting_customer','low_at_risk','other')),
+  main_pic_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  backup_pic_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  demo_unit_id TEXT REFERENCES demo_units(id) ON DELETE SET NULL,
+  competition TEXT NOT NULL DEFAULT '',
+  license_expiry TEXT,
+  result_notes TEXT NOT NULL DEFAULT '',
+  architecture_notes TEXT NOT NULL DEFAULT '',
+  docs_links_json TEXT NOT NULL DEFAULT '{}',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pov_criteria (
+  id TEXT PRIMARY KEY,
+  pov_id TEXT NOT NULL REFERENCES povs(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','passed','failed','blocked')),
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sizing_quotes (
+  id TEXT PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  quote_type TEXT NOT NULL DEFAULT 'combined' CHECK(quote_type IN ('bom','vm_sizing','combined')),
+  version_num INTEGER NOT NULL DEFAULT 1,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  bom_items_json TEXT NOT NULL DEFAULT '[]',
+  vm_specs_json TEXT NOT NULL DEFAULT '{}',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS showcase_items (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK(kind IN ('file','link')),
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  external_url TEXT NOT NULL DEFAULT '',
+  original_name TEXT NOT NULL DEFAULT '',
+  stored_name TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT '',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS showcase_upload_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  original_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  total_size INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  received_chunks TEXT NOT NULL DEFAULT '[]',
+  temp_path TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_meetings (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  meeting_date TEXT NOT NULL,
+  deck_url TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_action_items (
+  id TEXT PRIMARY KEY,
+  meeting_id TEXT NOT NULL REFERENCES sync_meetings(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  due_date TEXT,
+  is_done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
+CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
 `;
 
 const DEFAULT_SETTINGS = [
@@ -276,6 +419,21 @@ export function getDb() {
   for (const [key, value] of DEFAULT_SETTINGS) {
     seed.run(key, value, now);
   }
+
+  const seededRow = db.prepare("SELECT value FROM app_settings WHERE key = 'starter_products_seeded'").get();
+  if (!seededRow) {
+    const prodCount = db.prepare('SELECT COUNT(*) AS c FROM products').get().c;
+    if (prodCount === 0) {
+      const insertProd = db.prepare(`
+        INSERT OR IGNORE INTO products (id, name, vendor, category, description, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      `);
+      insertProd.run('prod-crowdstrike', 'CrowdStrike', 'CrowdStrike', 'Security', 'Endpoint Protection, Falcon XDR, Identity, Cloud Security & Next-Gen SIEM.', now, now);
+      insertProd.run('prod-extrahop', 'ExtraHop', 'ExtraHop', 'Network', 'Reveal(x) 360 NDR, NPM, IDS, Forensics, Sensor & Recordstore.', now, now);
+    }
+    seed.run('starter_products_seeded', '1', now);
+  }
+
   dbInstance = db;
   return db;
 }

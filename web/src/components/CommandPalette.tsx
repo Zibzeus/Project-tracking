@@ -8,7 +8,21 @@ import {
 } from '../types';
 import { ModalDialog } from './ModalDialog';
 
-export type NavPageKey = 'command' | 'presales' | 'postsales' | 'workload' | 'products' | 'requests' | 'team' | 'settings';
+export type NavPageKey =
+  | 'command'
+  | 'grand'
+  | 'presales'
+  | 'povs'
+  | 'hardware'
+  | 'postsales'
+  | 'sizing'
+  | 'showcase'
+  | 'biweekly'
+  | 'workload'
+  | 'products'
+  | 'requests'
+  | 'team'
+  | 'settings';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -24,10 +38,16 @@ interface CommandPaletteProps {
 
 const PAGES: Array<{ key: NavPageKey; label: string; desc: string }> = [
   { key: 'command', label: 'Command Center', desc: 'Daily AI Advisor, Monday Take Notes, alert & snapshot beban' },
-  { key: 'presales', label: 'Dashboard Presales', desc: 'Pipeline opportunity, stage bar, Kanban & quick update' },
-  { key: 'postsales', label: 'Dashboard Post-Sales', desc: 'Delivery, implementasi, BAST & challenges' },
+  { key: 'grand', label: 'Grand Dashboard', desc: 'Analitik eksekutif lintas modul & Win Rate' },
+  { key: 'presales', label: 'Pre-Sales Pipeline', desc: 'Pipeline opportunity, stage bar, Kanban & quick update' },
+  { key: 'povs', label: 'PoV Tracker', desc: 'Success criteria, expiry lisensi & demo unit sync' },
+  { key: 'hardware', label: 'Demo Units', desc: 'Pool unit demo fisik, status & audit log' },
+  { key: 'postsales', label: 'Post-Sales', desc: 'Delivery, implementasi, BAST & challenges' },
+  { key: 'sizing', label: 'BOM & VM Sizing', desc: 'SKU builder (CrowdStrike/ExtraHop) & kalkulator VM' },
+  { key: 'showcase', label: 'Content Showcase', desc: 'Dokumen presentasi lokal & link eksternal' },
+  { key: 'biweekly', label: 'Biweekly Sync Hub', desc: 'Arsip rapat & impor Monday Take Notes AI' },
   { key: 'workload', label: 'Workload Monitor', desc: 'Skor beban berbobot tiap member & risiko overload' },
-  { key: 'products', label: 'Product Hub', desc: 'Master produk, SE spesialis & tujuan project' },
+  { key: 'products', label: 'Product Hub', desc: 'Master produk (CrowdStrike/ExtraHop), SE & project' },
   { key: 'requests', label: 'Request & Matrix', desc: 'Request member ke Leader Team & Matrix Prioritas 2×2' },
   { key: 'team', label: 'Tim IT', desc: 'Daftar member, dual-role, kapasitas & spesialisasi produk' },
   { key: 'settings', label: 'Pengaturan', desc: 'Profil, disk lokal, Cloudflare Workers AI & webhook' },

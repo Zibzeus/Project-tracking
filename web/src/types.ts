@@ -542,3 +542,219 @@ export function computeQuadrantClient(urgency: MatrixLevel, impact: MatrixLevel)
 export function canEditProjectClient(project: Project, user: User): boolean {
   return isLeaderOrAdmin(user) || project.createdBy === user.id || Boolean(project.myAssignmentRole);
 }
+
+export type DemoUnitStatus = 'ready' | 'on_pov' | 'booked' | 'maintenance';
+export type PovStatus = 'active' | 'won' | 'lost' | 'cancelled';
+export type PovLeadBy = 'joint' | 'disti' | 'vendor';
+export type PovEngagement = 'high' | 'waiting_customer' | 'low_at_risk' | 'other';
+export type CriteriaStatus = 'in_progress' | 'passed' | 'failed' | 'blocked';
+export type QuoteType = 'bom' | 'vm_sizing' | 'combined';
+
+export interface DemoUnitHistory {
+  id: string;
+  action: string;
+  statusSnapshot: DemoUnitStatus;
+  customerName: string;
+  notes: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface DemoUnit {
+  id: string;
+  name: string;
+  model: string;
+  serialNumber: string;
+  productId: string | null;
+  productName: string | null;
+  owner: string;
+  status: DemoUnitStatus;
+  projectId: string | null;
+  projectCode: string | null;
+  customerName: string;
+  picUserId: string | null;
+  picName: string | null;
+  location: string;
+  notes: string;
+  history: DemoUnitHistory[];
+}
+
+export interface DemoUnitsResponse {
+  units: DemoUnit[];
+  summary: { total: number; ready: number; onPov: number; booked: number; maintenance: number; utilizationPct: number };
+}
+
+export interface PovCriteria {
+  id: string;
+  povId: string;
+  title: string;
+  status: CriteriaStatus;
+  notes: string;
+}
+
+export interface PovItem {
+  id: string;
+  code: string;
+  projectId: string | null;
+  projectCode: string | null;
+  productId: string | null;
+  productName: string | null;
+  customerName: string;
+  partnerName: string;
+  platform: string;
+  modules: string[];
+  stage: string;
+  status: PovStatus;
+  leadBy: PovLeadBy;
+  engagement: PovEngagement;
+  mainPicId: string | null;
+  mainPicName: string | null;
+  backupPicId: string | null;
+  backupPicName: string | null;
+  demoUnitId: string | null;
+  demoUnitName: string | null;
+  demoUnitSerial: string | null;
+  competition: string;
+  licenseExpiry: string | null;
+  daysToExpiry: number | null;
+  resultNotes: string;
+  architectureNotes: string;
+  docsLinks: Record<string, string>;
+  criteria: PovCriteria[];
+  criteriaSummary: { passed: number; total: number };
+}
+
+export interface BomSkuItem {
+  sku: string;
+  description: string;
+  vendor: string;
+  category: string;
+  qty: number;
+  term: string;
+  notes: string;
+}
+
+export interface VmRow {
+  name: string;
+  vcpu: number;
+  ramGb: number;
+  diskGb: number;
+  qty: number;
+}
+
+export interface VmSpecs {
+  overhead10: boolean;
+  hostVcpu: number;
+  hostRamGb: number;
+  hostDiskGb: number;
+  rows: VmRow[];
+}
+
+export interface SizingQuote {
+  id: string;
+  code: string;
+  projectId: string | null;
+  projectCode: string | null;
+  projectTitle: string | null;
+  clientName: string | null;
+  productId: string | null;
+  productName: string | null;
+  title: string;
+  quoteType: QuoteType;
+  versionNum: number;
+  isPrimary: boolean;
+  bomItems: BomSkuItem[];
+  vmSpecs: Partial<VmSpecs>;
+  notes: string;
+  creatorName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShowcaseItem {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'file' | 'link';
+  productId: string | null;
+  productName: string | null;
+  tags: string;
+  externalUrl: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  uploaderName: string;
+  createdAt: string;
+}
+
+export interface SyncActionItem {
+  id: string;
+  meetingId: string;
+  title: string;
+  ownerId: string | null;
+  ownerName: string | null;
+  customerName: string;
+  projectId: string | null;
+  projectCode: string | null;
+  dueDate: string | null;
+  isDone: boolean;
+  isOverdue: boolean;
+}
+
+export interface SyncMeeting {
+  id: string;
+  title: string;
+  meetingDate: string;
+  deckUrl: string;
+  summary: string;
+  createdBy: string;
+  creatorName: string;
+  items: SyncActionItem[];
+  openCount: number;
+  doneCount: number;
+}
+
+export const POV_STAGES = [
+  { key: 'pre_pov', label: 'Pre-PoV' },
+  { key: 'deployment', label: 'Deployment Unit' },
+  { key: 'data_feed', label: 'Data Feed Validation' },
+  { key: 'w1_workshop', label: 'W1 Workshop' },
+  { key: 'w2_workshop', label: 'W2 Workshop' },
+  { key: 'wrap_up', label: 'Wrap Up' },
+];
+
+export const POV_STAGE_LABELS: Record<string, string> = Object.fromEntries(POV_STAGES.map((s) => [s.key, s.label]));
+
+export const UNIT_STATUS_LABELS: Record<DemoUnitStatus, string> = {
+  ready: 'Ready',
+  on_pov: 'On PoV',
+  booked: 'Booked',
+  maintenance: 'Maintenance',
+};
+
+export const CRITERIA_STATUS_LABELS: Record<CriteriaStatus, string> = {
+  in_progress: 'In Progress',
+  passed: 'Passed',
+  failed: 'Failed',
+  blocked: 'Blocked',
+};
+
+export const VENDOR_SKU_PRESETS: Record<string, BomSkuItem[]> = {
+  ExtraHop: [
+    { sku: 'EH-RX360-NDR', description: 'Reveal(x) 360 NDR Module', vendor: 'ExtraHop', category: 'NDR', qty: 1, term: '12 bulan', notes: '' },
+    { sku: 'EH-RX360-NPM', description: 'Reveal(x) 360 NPM Module', vendor: 'ExtraHop', category: 'NPM', qty: 1, term: '12 bulan', notes: '' },
+    { sku: 'EH-RX360-IDS', description: 'Reveal(x) 360 IDS Module', vendor: 'ExtraHop', category: 'IDS', qty: 1, term: '12 bulan', notes: '' },
+    { sku: 'EH-EDA-SENSOR', description: 'EDA Sensor (Hardware / Virtual)', vendor: 'ExtraHop', category: 'Sensor', qty: 1, term: '12 bulan', notes: '' },
+    { sku: 'EH-EXA-REC', description: 'Recordstore (EXA / Cloud)', vendor: 'ExtraHop', category: 'Recordstore', qty: 1, term: '12 bulan', notes: '' },
+    { sku: 'EH-FORENSICS', description: 'Packet Forensics / ETA', vendor: 'ExtraHop', category: 'Forensics', qty: 1, term: '12 bulan', notes: '' },
+  ],
+  CrowdStrike: [
+    { sku: 'CS-FALCON-PREV', description: 'Falcon Prevent (NGAV)', vendor: 'CrowdStrike', category: 'Endpoint', qty: 100, term: '12 bulan', notes: 'per endpoint' },
+    { sku: 'CS-FALCON-XDR', description: 'Falcon Insight XDR (EDR)', vendor: 'CrowdStrike', category: 'XDR', qty: 100, term: '12 bulan', notes: 'per endpoint' },
+    { sku: 'CS-FALCON-IDP', description: 'Falcon Identity Protection', vendor: 'CrowdStrike', category: 'Identity', qty: 100, term: '12 bulan', notes: 'per user/identity' },
+    { sku: 'CS-FALCON-CLD', description: 'Falcon Cloud Security', vendor: 'CrowdStrike', category: 'Cloud', qty: 50, term: '12 bulan', notes: 'per workload' },
+    { sku: 'CS-NG-SIEM', description: 'Falcon Next-Gen SIEM (GB/day)', vendor: 'CrowdStrike', category: 'SIEM', qty: 10, term: '12 bulan', notes: 'GB/day ingest' },
+    { sku: 'CS-OVERWATCH', description: 'Falcon OverWatch Managed Hunting', vendor: 'CrowdStrike', category: 'MDR', qty: 100, term: '12 bulan', notes: 'add-on' },
+  ],
+};

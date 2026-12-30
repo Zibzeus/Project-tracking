@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, setStoredToken } from './api';
+import { BiweeklySyncView } from './components/BiweeklySyncView';
 import { CommandCenterView } from './components/CommandCenterView';
 import { CommandPalette, type NavPageKey } from './components/CommandPalette';
+import { ContentShowcaseView } from './components/ContentShowcaseView';
 import { CreateProjectDialog } from './components/CreateProjectDialog';
+import { DemoUnitsView } from './components/DemoUnitsView';
+import { GrandDashboardView } from './components/GrandDashboardView';
 import {
   IconBell,
+  IconCalculator,
+  IconChart,
   IconDeploy,
   IconEye,
   IconEyeOff,
+  IconFlask,
   IconGauge,
   IconHome,
   IconLayers,
@@ -15,27 +22,37 @@ import {
   IconMatrix,
   IconMoon,
   IconPipeline,
+  IconPresentation,
   IconSearch,
+  IconServer,
   IconSettings,
   IconSun,
+  IconSync,
   IconUsers,
 } from './components/Icons';
 import { PostSalesDashboardView } from './components/PostSalesDashboardView';
+import { PovTrackerView } from './components/PovTrackerView';
 import { PresalesDashboardView } from './components/PresalesDashboardView';
 import { ProductHubView } from './components/ProductHubView';
 import { ProjectDetailDialog } from './components/ProjectDetailDialog';
 import { RequestsMatrixView } from './components/RequestsMatrixView';
 import { SettingsView } from './components/SettingsView';
 import { SetupAuthView } from './components/SetupAuthView';
+import { SizingHubView } from './components/SizingHubView';
 import { TeamView } from './components/TeamView';
 import { WorkloadView } from './components/WorkloadView';
 import {
+  type DemoUnitsResponse,
   maskCustomerName,
+  type PovItem,
   type ProductItem,
   type Project,
   type ProjectTrack,
   type RequestsResponse,
   ROLE_LABELS,
+  type ShowcaseItem,
+  type SizingQuote,
+  type SyncMeeting,
   type User,
   type WorkloadResponse,
 } from './types';
@@ -70,6 +87,11 @@ export default function App() {
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [workload, setWorkload] = useState<WorkloadResponse | null>(null);
   const [requestsData, setRequestsData] = useState<RequestsResponse | null>(null);
+  const [povs, setPovs] = useState<PovItem[]>([]);
+  const [demoUnits, setDemoUnits] = useState<DemoUnitsResponse | null>(null);
+  const [sizingQuotes, setSizingQuotes] = useState<SizingQuote[]>([]);
+  const [showcaseItems, setShowcaseItems] = useState<ShowcaseItem[]>([]);
+  const [syncMeetings, setSyncMeetings] = useState<SyncMeeting[]>([]);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -117,12 +139,22 @@ export default function App() {
       api.listProducts(signal),
       api.getWorkload(signal),
       api.listRequests(signal),
+      api.listPovs(signal),
+      api.listDemoUnits(signal),
+      api.listSizingQuotes(undefined, signal),
+      api.listShowcase(signal),
+      api.listSyncMeetings(signal),
     ]);
     if (results[0].status === 'fulfilled') setProjects(results[0].value.projects);
     if (results[1].status === 'fulfilled') setUsers(results[1].value.users);
     if (results[2].status === 'fulfilled') setProducts(results[2].value.products);
     if (results[3].status === 'fulfilled') setWorkload(results[3].value);
     if (results[4].status === 'fulfilled') setRequestsData(results[4].value);
+    if (results[5].status === 'fulfilled') setPovs(results[5].value.povs);
+    if (results[6].status === 'fulfilled') setDemoUnits(results[6].value);
+    if (results[7].status === 'fulfilled') setSizingQuotes(results[7].value.quotes);
+    if (results[8].status === 'fulfilled') setShowcaseItems(results[8].value.items);
+    if (results[9].status === 'fulfilled') setSyncMeetings(results[9].value.meetings);
   }, []);
 
   useEffect(() => {
@@ -187,8 +219,24 @@ export default function App() {
         });
       }
     }
+    for (const pv of povs) {
+      if (pv.status === 'active' && pv.daysToExpiry !== null && pv.daysToExpiry <= 14) {
+        list.push({
+          key: `pov-${pv.id}`,
+          title: pv.daysToExpiry < 0
+            ? `PoV Expired ${Math.abs(pv.daysToExpiry)}d: ${maskCustomerName(pv.customerName, privacyMask)}`
+            : `PoV Expiry ${pv.daysToExpiry}d: ${maskCustomerName(pv.customerName, privacyMask)}`,
+          detail: `${pv.code} · PIC ${pv.mainPicName || '—'}`,
+          kind: pv.daysToExpiry < 0 ? 'blocked' : 'stale',
+          action: () => {
+            setAlertsOpen(false);
+            setPage('povs');
+          },
+        });
+      }
+    }
     return list;
-  }, [workload, projects, requestsData, privacyMask]);
+  }, [workload, projects, requestsData, povs, privacyMask]);
 
   async function handleLogout() {
     try {
@@ -202,6 +250,11 @@ export default function App() {
     setProducts([]);
     setWorkload(null);
     setRequestsData(null);
+    setPovs([]);
+    setDemoUnits(null);
+    setSizingQuotes([]);
+    setShowcaseItems([]);
+    setSyncMeetings([]);
     setSelectedProjectId(null);
     setAuth({ kind: 'login' });
   }
@@ -233,6 +286,7 @@ export default function App() {
 
   const presalesActiveCount = projects.filter((p) => p.track === 'presales' && !['done', 'cancelled'].includes(p.status) && p.stage !== 'lost_dropped').length;
   const postsalesActiveCount = projects.filter((p) => p.track === 'postsales' && !['done', 'cancelled'].includes(p.status)).length;
+  const activePovCount = povs.filter((p) => p.status === 'active').length;
   const overloadCount = workload?.summary.overloadCount ?? 0;
   const q1OpenCount = requestsData?.summary.q1Open ?? 0;
 
@@ -332,7 +386,7 @@ export default function App() {
 
       <div className="app-body">
         <aside className="sidebar" aria-label="Navigasi modul">
-          <div className="nav-section-label">Operasional</div>
+          <div className="nav-section-label">Ringkasan</div>
           <button type="button" className="nav-btn" aria-current={page === 'command' ? 'page' : undefined} onClick={() => setPage('command')}>
             <span className="nav-btn-inner">
               {page === 'command' ? <span className="nav-dot" /> : null}
@@ -340,13 +394,37 @@ export default function App() {
               Command Center
             </span>
           </button>
+          <button type="button" className="nav-btn" aria-current={page === 'grand' ? 'page' : undefined} onClick={() => setPage('grand')}>
+            <span className="nav-btn-inner">
+              {page === 'grand' ? <span className="nav-dot" /> : null}
+              <IconChart size={16} />
+              Grand Dashboard
+            </span>
+          </button>
+
+          <div className="nav-section-label">Sales Engineering</div>
           <button type="button" className="nav-btn" aria-current={page === 'presales' ? 'page' : undefined} onClick={() => { setQuickUpdateMode(false); setPage('presales'); }}>
             <span className="nav-btn-inner">
               {page === 'presales' ? <span className="nav-dot" /> : null}
               <IconPipeline size={16} />
-              Presales
+              Pre-Sales Pipeline
             </span>
             <span className="nav-count">{presalesActiveCount}</span>
+          </button>
+          <button type="button" className="nav-btn" aria-current={page === 'povs' ? 'page' : undefined} onClick={() => setPage('povs')}>
+            <span className="nav-btn-inner">
+              {page === 'povs' ? <span className="nav-dot" /> : null}
+              <IconFlask size={16} />
+              PoV Tracker
+            </span>
+            <span className="nav-count">{activePovCount}</span>
+          </button>
+          <button type="button" className="nav-btn" aria-current={page === 'hardware' ? 'page' : undefined} onClick={() => setPage('hardware')}>
+            <span className="nav-btn-inner">
+              {page === 'hardware' ? <span className="nav-dot" /> : null}
+              <IconServer size={16} />
+              Demo Units
+            </span>
           </button>
           <button type="button" className="nav-btn" aria-current={page === 'postsales' ? 'page' : undefined} onClick={() => setPage('postsales')}>
             <span className="nav-btn-inner">
@@ -355,6 +433,27 @@ export default function App() {
               Post-Sales
             </span>
             <span className="nav-count">{postsalesActiveCount}</span>
+          </button>
+          <button type="button" className="nav-btn" aria-current={page === 'sizing' ? 'page' : undefined} onClick={() => setPage('sizing')}>
+            <span className="nav-btn-inner">
+              {page === 'sizing' ? <span className="nav-dot" /> : null}
+              <IconCalculator size={16} />
+              BOM &amp; VM Sizing
+            </span>
+          </button>
+          <button type="button" className="nav-btn" aria-current={page === 'showcase' ? 'page' : undefined} onClick={() => setPage('showcase')}>
+            <span className="nav-btn-inner">
+              {page === 'showcase' ? <span className="nav-dot" /> : null}
+              <IconPresentation size={16} />
+              Content Showcase
+            </span>
+          </button>
+          <button type="button" className="nav-btn" aria-current={page === 'biweekly' ? 'page' : undefined} onClick={() => setPage('biweekly')}>
+            <span className="nav-btn-inner">
+              {page === 'biweekly' ? <span className="nav-dot" /> : null}
+              <IconSync size={16} />
+              Biweekly Sync Hub
+            </span>
           </button>
 
           <div className="nav-section-label">Kapasitas &amp; Produk</div>
@@ -434,6 +533,18 @@ export default function App() {
             />
           ) : null}
 
+          {page === 'grand' ? (
+            <GrandDashboardView
+              projects={projects}
+              povs={povs}
+              demoUnits={demoUnits}
+              products={products}
+              users={users}
+              workload={workload}
+              requestsData={requestsData}
+            />
+          ) : null}
+
           {page === 'presales' ? (
             <PresalesDashboardView
               user={auth.user}
@@ -447,6 +558,60 @@ export default function App() {
                 setCreateTrack('presales');
                 setCreateOpen(true);
               }}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : null}
+
+          {page === 'povs' ? (
+            <PovTrackerView
+              user={auth.user}
+              users={users}
+              projects={projects}
+              products={products}
+              demoUnits={demoUnits?.units || []}
+              povs={povs}
+              privacyMask={privacyMask}
+              onRefresh={() => void refreshAll()}
+              onOpenProject={(id) => setSelectedProjectId(id)}
+            />
+          ) : null}
+
+          {page === 'hardware' ? (
+            <DemoUnitsView
+              user={auth.user}
+              users={users}
+              products={products}
+              data={demoUnits}
+              privacyMask={privacyMask}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : null}
+
+          {page === 'sizing' ? (
+            <SizingHubView
+              projects={projects}
+              products={products}
+              quotes={sizingQuotes}
+              onRefresh={() => void refreshAll()}
+              onOpenProject={(id) => setSelectedProjectId(id)}
+            />
+          ) : null}
+
+          {page === 'showcase' ? (
+            <ContentShowcaseView
+              user={auth.user}
+              products={products}
+              items={showcaseItems}
+              onRefresh={() => void refreshAll()}
+            />
+          ) : null}
+
+          {page === 'biweekly' ? (
+            <BiweeklySyncView
+              user={auth.user}
+              users={users}
+              projects={projects}
+              meetings={syncMeetings}
               onRefresh={() => void refreshAll()}
             />
           ) : null}
@@ -528,8 +693,8 @@ export default function App() {
         <button type="button" className="mobile-nav-btn" aria-current={page === 'postsales' ? 'page' : undefined} onClick={() => setPage('postsales')}>
           <IconDeploy size={18} /><span>Post-Sales</span>
         </button>
-        <button type="button" className="mobile-nav-btn" aria-current={page === 'workload' ? 'page' : undefined} onClick={() => setPage('workload')}>
-          <IconGauge size={18} /><span>Load</span>
+        <button type="button" className="mobile-nav-btn" aria-current={page === 'povs' ? 'page' : undefined} onClick={() => setPage('povs')}>
+          <IconFlask size={18} /><span>PoVs</span>
         </button>
         <button type="button" className="mobile-nav-btn" aria-current={page === 'requests' ? 'page' : undefined} onClick={() => setPage('requests')}>
           <IconMatrix size={18} /><span>Matrix</span>

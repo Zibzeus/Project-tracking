@@ -9,6 +9,9 @@ Aplikasi internal tracking project tim **Presales**, **Post-Sales**, dan **Hybri
 - **Product Hub:** Master produk editable manual, mapping SE spesialis dengan status load real-time, multi-produk per project, dan peringatan risiko (`Belum Ada SE`, `1 SE Saja`, `Semua SE Sibuk`).
 - **Request & Priority Matrix (2×2):** Member dapat mengajukan kebutuhan ke Leader Team; otomatis dipetakan ke kuadran Eisenhower **Q1 Kerjakan Sekarang**, **Q2 Jadwalkan**, **Q3 Delegasikan**, dan **Q4 Tunda / Tidak Perlu** lengkap dengan delegasi & keputusan leader.
 - **Dual-Role & RBAC:** Mendukung `role` utama + `secondary_role` (hak privilege ganda, misalnya `Administrator + Leader Team`), `Presales`, `Post-Sales`, dan `Hybrid SE`.
+- **Grand Dashboard, PoV Tracker & Demo Units:** Analitik eksekutif (`Show Chart` / `Show Table`, Win Rate), PoV Tracker dengan *Success Criteria* & countdown expiry lisensi (`<=14 hari` di Alert Center & AI Advisor), serta inventaris Demo Units yang otomatis tersinkron (`Ready` ↔ `On PoV`) dengan history audit log.
+- **BOM & VM Sizing (Multi-Produk + SKU):** Preset cepat SKU **ExtraHop** & **CrowdStrike**, baris SKU custom, kalkulator kebutuhan VM (`+10% overhead` vs Reference Host), quote berversi (`vN`, `Primary`), export CSV, dan tampil langsung di tab **BOM & Sizing** pada detail Project.
+- **Content Showcase & Biweekly Sync Hub:** Repositori materi presentasi (upload file lokal chunked + external link dengan preview aman PDF/gambar & HTML sandboxed) dan arsip rapat rutin dengan tombol **1-klik Impor dari Monday Take Notes AI**.
 - **Dokumen Lokal Tanpa Batas Ukuran:** Chunked streaming upload (16 MB/chunk) langsung ke disk lokal (aman melewati batas 100 MB Cloudflare) dengan pengecekan cadangan ruang disk aman.
 
 ## Menjalankan Secara Lokal

@@ -14,6 +14,7 @@ import {
   sendJson,
   validateExternalUrl,
 } from './utils.mjs';
+import { listExpiringPovs } from './pov_demo.mjs';
 import { listOpenPriorityRequests } from './requests.mjs';
 import { computeTeamWorkload } from './workload.mjs';
 
@@ -212,7 +213,7 @@ function buildLocalFallbackBriefing(kind, contextProjects, user, periodKey) {
   };
 }
 
-function buildPrompt(kind, contextProjects, user, periodKey, workloadSummary = null, openRequests = null) {
+function buildPrompt(kind, contextProjects, user, periodKey, workloadSummary = null, openRequests = null, expiringPovs = null) {
   const roleLabel = kind === 'monday_weekly'
     ? 'membuat daftar "Monday Take Notes" mingguan untuk rapat & fokus minggu ini bagi seluruh tim IT (Presales, Post-Sales, Hybrid SE)'
     : kind === 'daily_manager'
@@ -233,6 +234,10 @@ function buildPrompt(kind, contextProjects, user, periodKey, workloadSummary = n
   if (openRequests?.length) {
     lines.push('Request member ke Leader Team (berdasarkan Priority Matrix Q1–Q4):');
     lines.push(JSON.stringify(openRequests));
+  }
+  if (expiringPovs?.length) {
+    lines.push('Lisensi PoV akan kedaluwarsa <= 14 hari:');
+    lines.push(JSON.stringify(expiringPovs));
   }
   lines.push(
     'Balas HANYA dalam JSON valid tanpa markdown fence dengan struktur persis:',
@@ -406,9 +411,10 @@ export async function generateBriefing(db, { kind, user = null, periodKey = null
       }));
 
   const openRequests = kind === 'daily_personal' ? null : listOpenPriorityRequests(db);
+  const expiringPovs = listExpiringPovs(db, 14);
 
   try {
-    const prompt = buildPrompt(kind, contextProjects, user, resolvedPeriod, workloadSummary, openRequests);
+    const prompt = buildPrompt(kind, contextProjects, user, resolvedPeriod, workloadSummary, openRequests, expiringPovs);
     const aiOut = await callConfiguredAi(settings, prompt);
     providerUsed = aiOut.providerUsed;
     warning = aiOut.warning;

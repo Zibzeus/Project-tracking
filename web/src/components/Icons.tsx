@@ -259,3 +259,60 @@ export function IconMatrix({ size = 16 }: IconProps) {
     </svg>
   );
 }
+
+export function IconChart({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M3 3v18h18" />
+      <rect x="7" y="12" width="3" height="6" />
+      <rect x="12" y="8" width="3" height="10" />
+      <rect x="17" y="5" width="3" height="13" />
+    </svg>
+  );
+}
+
+export function IconFlask({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M10 2v6l-5.5 9.5A2 2 0 0 0 6.2 20h11.6a2 2 0 0 0 1.7-2.5L14 8V2" />
+      <path d="M8.5 2h7M7 15h10" />
+    </svg>
+  );
+}
+
+export function IconServer({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <rect x="2" y="4" width="20" height="7" rx="2" />
+      <rect x="2" y="13" width="20" height="7" rx="2" />
+      <path d="M6 7.5h.01M6 16.5h.01" />
+    </svg>
+  );
+}
+
+export function IconCalculator({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <rect x="4" y="2" width="16" height="20" rx="2" />
+      <path d="M8 6h8M8 10h2M14 10h2M8 14h2M14 14h2M8 18h2M14 18h2" />
+    </svg>
+  );
+}
+
+export function IconPresentation({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M2 3h20v12H2z" />
+      <path d="M8 21l4-6 4 6M12 15v6" />
+    </svg>
+  );
+}
+
+export function IconSync({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M16 2v4M8 2v4M3 10h18M9 15l2 2 4-4" />
+    </svg>
+  );
+}

@@ -37,7 +37,9 @@ const dbPath = path.join(dataDir, 'db.sqlite');
 const pqcKeyPath = process.env.PQC_KEY_PATH
   ? path.resolve(process.env.PQC_KEY_PATH)
   : path.join(dataDir, 'pqc-master.key.json');
-const webDistDir = path.join(ROOT_DIR, 'web', 'dist');
+const webDistDir = process.env.WEB_DIST_DIR
+  ? path.resolve(ROOT_DIR, process.env.WEB_DIST_DIR)
+  : path.join(ROOT_DIR, 'web', 'dist');
 
 const corsOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
   .split(',')

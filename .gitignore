@@ -1,9 +1,12 @@
 node_modules/
 web/node_modules/
 web/dist/
+web/dist-demo/
 data/
+data-demo/
 .env
 .env.local
+.env.demo
 *.log
 .DS_Store
 tmp-uploads/

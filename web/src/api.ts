@@ -504,6 +504,11 @@ export const api = {
   updateDemoUnit: (id: string, payload: Record<string, unknown>) => request<{ unit: DemoUnit }>(`/api/demo-units/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteDemoUnit: (id: string) => request<{ ok: boolean }>(`/api/demo-units/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  listAccessories: (signal?: AbortSignal) => request<import('./types').AccessoriesResponse>('/api/accessories', { signal }),
+  createAccessory: (payload: Record<string, unknown>) => request<{ accessory: import('./types').InventoryAccessory }>('/api/accessories', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAccessory: (id: string, payload: Record<string, unknown>) => request<{ accessory: import('./types').InventoryAccessory }>(`/api/accessories/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteAccessory: (id: string) => request<{ ok: boolean }>(`/api/accessories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   listPovs: (signal?: AbortSignal) => request<{ povs: PovItem[] }>('/api/povs', { signal }),
   createPov: (payload: Record<string, unknown>) => request<{ pov: PovItem }>('/api/povs', { method: 'POST', body: JSON.stringify(payload) }),
   updatePov: (id: string, payload: Record<string, unknown>) => request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
@@ -516,6 +521,18 @@ export const api = {
     request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/criteria/${encodeURIComponent(cid)}`, { method: 'DELETE' }),
   logPovUpdate: (povId: string, payload: { note: string; nextAction?: string; stage?: string; customStage?: string }) =>
     request<{ pov: PovItem; syncedToProject: boolean }>(`/api/povs/${encodeURIComponent(povId)}/log`, { method: 'POST', body: JSON.stringify(payload) }),
+  linkPovAccessory: (povId: string, payload: { accessoryId: string; qty: number; notes?: string }) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/accessories`, { method: 'POST', body: JSON.stringify(payload) }),
+  unlinkPovAccessory: (povId: string, linkId: string) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/accessories/${encodeURIComponent(linkId)}`, { method: 'DELETE' }),
+  listPovVault: (povId: string) =>
+    request<{ entries: import('./types').PovVaultEntry[] }>(`/api/povs/${encodeURIComponent(povId)}/vault`),
+  createPovVaultEntry: (povId: string, payload: Record<string, unknown>) =>
+    request<{ entry: import('./types').PovVaultEntry; entries: import('./types').PovVaultEntry[] }>(`/api/povs/${encodeURIComponent(povId)}/vault`, { method: 'POST', body: JSON.stringify(payload) }),
+  updatePovVaultEntry: (povId: string, entryId: string, payload: Record<string, unknown>) =>
+    request<{ entry: import('./types').PovVaultEntry; entries: import('./types').PovVaultEntry[] }>(`/api/povs/${encodeURIComponent(povId)}/vault/${encodeURIComponent(entryId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePovVaultEntry: (povId: string, entryId: string) =>
+    request<{ ok: boolean; entries: import('./types').PovVaultEntry[] }>(`/api/povs/${encodeURIComponent(povId)}/vault/${encodeURIComponent(entryId)}`, { method: 'DELETE' }),
 
   listSizingModules: (signal?: AbortSignal) =>
     request<{ modules: ProductModule[] }>('/api/sizing/modules', { signal }),

@@ -552,6 +552,7 @@ function sanitizeSettingsResponse(db, settings) {
   const encryptedUsers = db.prepare("SELECT COUNT(*) AS c FROM users WHERE email LIKE 'pqc1:%'").get().c;
   const encryptedProjects = db.prepare("SELECT COUNT(*) AS c FROM projects WHERE client_name LIKE 'pqc1:%'").get().c;
   const encryptedPovs = db.prepare("SELECT COUNT(*) AS c FROM povs WHERE customer_name LIKE 'pqc1:%'").get().c;
+  const encryptedVaultEntries = db.prepare("SELECT COUNT(*) AS c FROM pov_vault_entries WHERE secret_value LIKE 'pqc1:%' OR username LIKE 'pqc1:%' OR notes LIKE 'pqc1:%'").get().c;
   return {
     aiProvider: settings.ai_provider || 'cloudflare',
     cfAccountId: settings.cf_account_id || '',
@@ -587,6 +588,7 @@ function sanitizeSettingsResponse(db, settings) {
       encryptedUsers: Number(encryptedUsers),
       encryptedProjects: Number(encryptedProjects),
       encryptedPovs: Number(encryptedPovs),
+      encryptedVaultEntries: Number(encryptedVaultEntries),
     },
     storage: {
       totalBytes: disk.totalBytes,
@@ -624,6 +626,7 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
         `).get()
       : null;
 
+    const settings = getSettingMap(db);
     sendJson(res, 200, {
       dailyPersonal: formatBriefingRow(personal),
       dailyManager: formatBriefingRow(manager),
@@ -635,19 +638,25 @@ export async function handleAiAndSettingsRoutes(db, req, res, pathname) {
         providerUsed: m.provider_used,
         createdAt: m.created_at,
       })),
+      schedule: {
+        timezone: settings.schedule_timezone || config.defaultTimezone,
+        dailyHour: settings.daily_hour || '07:30',
+        mondayHour: settings.monday_hour || '07:30',
+        strictManualLock: true,
+      },
     });
     return true;
   }
 
   if (req.method === 'POST' && pathname === '/api/ai/generate') {
     const { user } = requireAuth(db, req);
+    if (!isLeaderOrAdmin(user)) {
+      throw new HttpError(403, 'Refresh manual Daily Advisor dikunci untuk hemat token. Briefing diperbarui otomatis setiap hari kerja pukul 07:30 WIB (hanya Leader Team / Administrator yang dapat paksa refresh darurat).');
+    }
     const body = await readJsonBody(req);
     const kind = String(body.kind || 'daily_personal');
     if (!['daily_personal', 'daily_manager', 'monday_weekly'].includes(kind)) {
       throw new HttpError(400, 'Jenis briefing AI tidak valid.');
-    }
-    if (kind === 'daily_manager' && !isLeaderOrAdmin(user)) {
-      throw new HttpError(403, 'Daily Advisor Leader khusus untuk Administrator atau Leader Team.');
     }
     const result = await generateBriefing(db, {
       kind,

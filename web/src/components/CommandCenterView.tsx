@@ -69,6 +69,7 @@ export function CommandCenterView({
   }, [user.id]);
 
   async function handleGenerate(kind: BriefingKind) {
+    if (!window.confirm('Paksa refresh akan memanggil AI dan memakai kuota token harian. Lanjutkan?')) return;
     setGeneratingKind(kind);
     setError(null);
     setWarning(null);
@@ -107,10 +108,14 @@ export function CommandCenterView({
   const blockedProjects = activeProjects.filter((p) => p.status === 'blocked');
   const overloadedMembers = (workload?.members || []).filter((m) => m.loadLevel === 'overload' || m.loadLevel === 'high');
 
-  const activeBriefing = advisorTab === 'manager' && isLeaderOrAdmin(user)
+  const canForceRefresh = isLeaderOrAdmin(user);
+  const dailyHour = aiData?.schedule?.dailyHour || '07:30';
+  const mondayHour = aiData?.schedule?.mondayHour || '07:30';
+
+  const activeBriefing = advisorTab === 'manager' && canForceRefresh
     ? aiData?.dailyManager ?? null
     : aiData?.dailyPersonal ?? null;
-  const activeKind: BriefingKind = advisorTab === 'manager' && isLeaderOrAdmin(user)
+  const activeKind: BriefingKind = advisorTab === 'manager' && canForceRefresh
     ? 'daily_manager'
     : 'daily_personal';
 
@@ -146,21 +151,26 @@ export function CommandCenterView({
           <div className="card-header">
             <div>
               <h2 className="card-title"><IconSparkles size={17} /> Daily AI Advisor</h2>
-              <div className="card-meta">
-                {activeBriefing
-                  ? `${activeBriefing.periodKey} · ${providerLabel(activeBriefing.providerUsed)}`
-                  : 'Analisis prioritas pagi ini'}
+              <div className="card-meta" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <span>
+                  {activeBriefing
+                    ? `${activeBriefing.periodKey} · ${providerLabel(activeBriefing.providerUsed)}`
+                    : 'Analisis prioritas pagi ini'}
+                </span>
+                <span className="badge badge-neutral">Auto {dailyHour} WIB</span>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={generatingKind === activeKind}
-              onClick={() => void handleGenerate(activeKind)}
-            >
-              <IconRefresh size={14} />
-              {generatingKind === activeKind ? 'Memproses...' : 'Perbarui'}
-            </button>
+            {canForceRefresh ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={generatingKind === activeKind}
+                onClick={() => void handleGenerate(activeKind)}
+              >
+                <IconRefresh size={14} />
+                {generatingKind === activeKind ? 'Memproses...' : 'Paksa Refresh (Admin)'}
+              </button>
+            ) : null}
           </div>
 
           {isLeaderOrAdmin(user) ? (
@@ -219,10 +229,14 @@ export function CommandCenterView({
             </>
           ) : (
             <div className="empty-state" style={{ padding: '18px 12px' }}>
-              <p style={{ margin: '0 0 10px' }}>Belum ada Daily Advisor hari ini.</p>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleGenerate(activeKind)}>
-                Buat Daily Advisor
-              </button>
+              <p style={{ margin: '0 0 10px' }}>
+                Belum ada Daily Advisor hari ini. Refresh dikunci agar hemat token dan berjalan otomatis tiap hari kerja pukul <strong>{dailyHour} WIB</strong>.
+              </p>
+              {canForceRefresh ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleGenerate(activeKind)}>
+                  Paksa Buat Sekarang (Admin)
+                </button>
+              ) : null}
             </div>
           )}
         </article>
@@ -231,21 +245,26 @@ export function CommandCenterView({
           <div className="card-header">
             <div>
               <h2 className="card-title"><IconCalendar size={17} /> Monday Take Notes</h2>
-              <div className="card-meta">
-                {aiData?.mondayWeekly
-                  ? `Minggu ${aiData.mondayWeekly.periodKey} · ${providerLabel(aiData.mondayWeekly.providerUsed)}`
-                  : 'Otomatis tiap Senin pagi (WIB)'}
+              <div className="card-meta" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <span>
+                  {aiData?.mondayWeekly
+                    ? `Minggu ${aiData.mondayWeekly.periodKey} · ${providerLabel(aiData.mondayWeekly.providerUsed)}`
+                    : 'Otomatis tiap Senin pagi (WIB)'}
+                </span>
+                <span className="badge badge-neutral">Auto Senin {mondayHour} WIB</span>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={generatingKind === 'monday_weekly'}
-              onClick={() => void handleGenerate('monday_weekly')}
-            >
-              <IconRefresh size={14} />
-              {generatingKind === 'monday_weekly' ? 'Memproses...' : 'Perbarui'}
-            </button>
+            {canForceRefresh ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={generatingKind === 'monday_weekly'}
+                onClick={() => void handleGenerate('monday_weekly')}
+              >
+                <IconRefresh size={14} />
+                {generatingKind === 'monday_weekly' ? 'Memproses...' : 'Paksa Refresh (Admin)'}
+              </button>
+            ) : null}
           </div>
 
           {loadingAi ? (
@@ -281,10 +300,14 @@ export function CommandCenterView({
             </>
           ) : (
             <div className="empty-state" style={{ padding: '18px 12px' }}>
-              <p style={{ margin: '0 0 10px' }}>Belum ada Monday Take Notes minggu ini.</p>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleGenerate('monday_weekly')}>
-                Buat Monday Take Notes
-              </button>
+              <p style={{ margin: '0 0 10px' }}>
+                Belum ada Monday Take Notes minggu ini. Briefing dibuat otomatis setiap Senin pukul <strong>{mondayHour} WIB</strong>.
+              </p>
+              {canForceRefresh ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleGenerate('monday_weekly')}>
+                  Paksa Buat Sekarang (Admin)
+                </button>
+              ) : null}
             </div>
           )}
         </article>

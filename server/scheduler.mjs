@@ -60,7 +60,7 @@ async function runScheduledTick(db) {
     const mondayHour = settings.monday_hour || '07:30';
     const isWeekday = !['Sat', 'Sun'].includes(weekday);
 
-    if (isWeekday && timeKey === dailyHour) {
+    if (isWeekday && timeKey >= dailyHour) {
       const users = db.prepare('SELECT id, name, email, role, secondary_role FROM users WHERE is_active = 1').all();
       for (const u of users) {
         await generateBriefing(db, { kind: 'daily_personal', user: u, periodKey: dateKey, pushWebhook: false, pushWhatsApp: true, force: false });
@@ -71,7 +71,7 @@ async function runScheduledTick(db) {
       }
     }
 
-    if (weekday === 'Mon' && timeKey === mondayHour) {
+    if (weekday === 'Mon' && timeKey >= mondayHour) {
       await generateBriefing(db, { kind: 'monday_weekly', periodKey: weekKey, pushWebhook: true, pushWhatsApp: true, force: false });
     }
 
@@ -85,6 +85,9 @@ async function runScheduledTick(db) {
 
 export function startScheduler(db) {
   if (timer) return;
+  setTimeout(() => {
+    void runScheduledTick(db);
+  }, 5000).unref();
   timer = setInterval(() => {
     void runScheduledTick(db);
   }, 60 * 1000);

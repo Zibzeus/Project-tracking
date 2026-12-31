@@ -366,8 +366,53 @@ CREATE TABLE IF NOT EXISTS pov_logs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pov_vault_entries (
+  id TEXT PRIMARY KEY,
+  pov_id TEXT NOT NULL REFERENCES povs(id) ON DELETE CASCADE,
+  entry_type TEXT NOT NULL DEFAULT 'credential' CHECK(entry_type IN ('credential','license','ssh_cli','console_url','other')),
+  label TEXT NOT NULL,
+  host_url TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  secret_value TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inventory_accessories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'sfp' CHECK(category IN ('sfp','fiber_cable','copper_cable','tap_splitter','power_adapter','console_cable','other')),
+  spec TEXT NOT NULL DEFAULT '',
+  serial_or_asset TEXT NOT NULL DEFAULT '',
+  total_qty INTEGER NOT NULL DEFAULT 1 CHECK(total_qty >= 0),
+  location TEXT NOT NULL DEFAULT 'Office Jakarta',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pov_accessories (
+  id TEXT PRIMARY KEY,
+  pov_id TEXT NOT NULL REFERENCES povs(id) ON DELETE CASCADE,
+  accessory_id TEXT NOT NULL REFERENCES inventory_accessories(id) ON DELETE RESTRICT,
+  qty INTEGER NOT NULL DEFAULT 1 CHECK(qty >= 1),
+  notes TEXT NOT NULL DEFAULT '',
+  assigned_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(pov_id, accessory_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
+CREATE INDEX IF NOT EXISTS idx_pov_vault_pov ON pov_vault_entries(pov_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pov_accessories_pov ON pov_accessories(pov_id);
+CREATE INDEX IF NOT EXISTS idx_pov_accessories_acc ON pov_accessories(accessory_id);
 CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_product_modules_product ON product_modules(product_id, sort_order, name);

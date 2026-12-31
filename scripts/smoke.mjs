@@ -277,10 +277,21 @@ try {
   assert.equal(crypto.createHash('sha256').update(downloadedBuf).digest('hex'), expectedHash);
   pass('3-chunk upload completed, SHA-256 matched, SVG forced to attachment');
 
-  // AI Daily Advisor + Monday Take Notes + checklist toggle
-  const dailyRes = await apiJson('/api/ai/generate', {
+  // AI Daily Advisor strict 07:30 lock + Leader/Admin emergency force refresh + Monday Take Notes + checklist toggle
+  const dailySeBlocked = await apiJson('/api/ai/generate', {
     method: 'POST',
     token: bimaToken,
+    body: { kind: 'daily_personal' },
+  });
+  assert.equal(dailySeBlocked.status, 403, 'Regular SE must be blocked from manual AI refresh');
+
+  const dashInfo = await apiJson('/api/ai/dashboard', { method: 'GET', token: bimaToken });
+  assert.equal(dashInfo.status, 200);
+  assert.equal(dashInfo.data.schedule?.strictManualLock, true);
+
+  const dailyRes = await apiJson('/api/ai/generate', {
+    method: 'POST',
+    token: managerToken,
     body: { kind: 'daily_personal' },
   });
   assert.equal(dailyRes.status, 200);
@@ -1029,6 +1040,97 @@ try {
   } finally {
     await new Promise((r) => waServer.close(r));
   }
+
+  // PoV Vault (PQC encrypted, PIC/Backup/Leader/Admin RBAC, audit secrecy) + Accessories stock & auto-return
+  const accCreate = await apiJson('/api/accessories', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'SFP+ 10G SR Test', category: 'sfp', spec: '850nm LC', totalQty: 5, location: 'Office Jakarta' },
+  });
+  assert.equal(accCreate.status, 201);
+  const accId = accCreate.data.accessory.id;
+  assert.equal(accCreate.data.accessory.availableQty, 5);
+
+  const vaultPov = await apiJson('/api/povs', {
+    method: 'POST',
+    token: leaderToken,
+    body: {
+      customerName: 'PT Vault ExtraHop Test',
+      platform: 'Reveal(x) 360',
+      mainPicId: presales.data.user.id,
+      backupPicId: postsales.data.user.id,
+      accessories: [{ accessoryId: accId, qty: 2, notes: 'Uplink' }],
+    },
+  });
+  assert.equal(vaultPov.status, 201);
+  const vaultPovId = vaultPov.data.pov.id;
+
+  const accAfterLoan = await apiJson('/api/accessories', { method: 'GET', token: leaderToken });
+  const loanedAcc = accAfterLoan.data.accessories.find((a) => a.id === accId);
+  assert.equal(loanedAcc.loanedQty, 2);
+  assert.equal(loanedAcc.availableQty, 3);
+
+  const overStock = await apiJson(`/api/povs/${vaultPovId}/accessories`, {
+    method: 'POST',
+    token: leaderToken,
+    body: { accessoryId: accId, qty: 6 },
+  });
+  assert.equal(overStock.status, 400, 'Over-stock link must fail with 400');
+
+  const delLoaned = await apiJson(`/api/accessories/${accId}`, { method: 'DELETE', token: leaderToken });
+  assert.equal(delLoaned.status, 409, 'Deleting loaned accessory must fail with 409');
+
+  const vaultSecretValue = 'SuperSensorPwd#9988';
+  const vaultCreate = await apiJson(`/api/povs/${vaultPovId}/vault`, {
+    method: 'POST',
+    token: rinaToken, // Main PIC
+    body: { entryType: 'credential', label: 'EDA Sensor Web UI', hostUrl: 'https://10.9.8.7', username: 'setup', secretValue: vaultSecretValue, notes: 'VLAN 99' },
+  });
+  assert.equal(vaultCreate.status, 201);
+  const vaultEntryId = vaultCreate.data.entry.id;
+
+  // Backup PIC can read
+  const vaultBackup = await apiJson(`/api/povs/${vaultPovId}/vault`, { method: 'GET', token: bimaToken });
+  assert.equal(vaultBackup.status, 200);
+  assert.equal(vaultBackup.data.entries[0].secretValue, vaultSecretValue);
+
+  // Unrelated SE cannot read or write
+  const otherSeUser = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Other SE', email: 'other.se@test.local', password: 'Password123!', role: 'postsales' },
+  });
+  assert.equal(otherSeUser.status, 201);
+  const otherSeLogin = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'other.se@test.local', password: 'Password123!' },
+  });
+  const otherSeToken = otherSeLogin.data.token;
+  const vaultBlocked = await apiJson(`/api/povs/${vaultPovId}/vault`, { method: 'GET', token: otherSeToken });
+  assert.equal(vaultBlocked.status, 403, 'Non-PIC SE must be denied PoV Vault access');
+
+  // Verify raw SQLite PQC encryption and zero secret leak in audit_logs
+  const rawVaultDb = new DatabaseSync(path.join(TMP_DATA, 'db.sqlite'), { readOnly: true });
+  const rawVaultRow = rawVaultDb.prepare('SELECT username, secret_value, notes FROM pov_vault_entries WHERE id = ?').get(vaultEntryId);
+  const leakedAudit = rawVaultDb.prepare('SELECT COUNT(*) AS c FROM audit_logs WHERE summary LIKE ? OR changes_json LIKE ?').get(`%${vaultSecretValue}%`, `%${vaultSecretValue}%`).c;
+  rawVaultDb.close();
+  assert.ok(rawVaultRow.username.startsWith('pqc1:'), 'vault username must be PQC encrypted');
+  assert.ok(rawVaultRow.secret_value.startsWith('pqc1:'), 'vault secret_value must be PQC encrypted');
+  assert.ok(rawVaultRow.notes.startsWith('pqc1:'), 'vault notes must be PQC encrypted');
+  assert.equal(Number(leakedAudit), 0, 'Audit logs must never leak vault secrets');
+
+  // Close PoV -> accessory stock automatically returns to 5 available
+  const closeVaultPov = await apiJson(`/api/povs/${vaultPovId}`, {
+    method: 'PATCH',
+    token: leaderToken,
+    body: { status: 'won', resultNotes: 'Selesai' },
+  });
+  assert.equal(closeVaultPov.status, 200);
+  const accAfterClose = await apiJson('/api/accessories', { method: 'GET', token: leaderToken });
+  const returnedAcc = accAfterClose.data.accessories.find((a) => a.id === accId);
+  assert.equal(returnedAcc.loanedQty, 0);
+  assert.equal(returnedAcc.availableQty, 5);
+  pass('PoV Vault (PQC, PIC/Backup/Leader RBAC, audit secrecy) & Accessories stock auto-return verified');
 
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {

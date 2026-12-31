@@ -43,7 +43,7 @@ const PAGES: Array<{ key: NavPageKey; label: string; desc: string }> = [
   { key: 'grand', label: 'Grand Dashboard', desc: 'Analitik eksekutif lintas modul & Win Rate' },
   { key: 'presales', label: 'Pre-Sales Pipeline', desc: 'Pipeline opportunity, stage bar, Kanban & quick update' },
   { key: 'povs', label: 'PoV Tracker', desc: 'Success criteria, expiry lisensi & demo unit sync' },
-  { key: 'hardware', label: 'Demo Units', desc: 'Pool unit demo fisik, status & audit log' },
+  { key: 'hardware', label: 'Demo Units & Inventaris', desc: 'Pool unit demo, aksesoris SFP/kabel & audit log' },
   { key: 'postsales', label: 'Post-Sales', desc: 'Delivery, implementasi, BAST & challenges' },
   { key: 'sizing', label: 'BOM & VM Sizing', desc: 'Modules builder (ExtraHop/CrowdStrike/dll.) & kalkulator VM' },
   { key: 'showcase', label: 'Content Showcase', desc: 'Dokumen presentasi lokal & link eksternal' },

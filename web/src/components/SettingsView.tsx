@@ -291,6 +291,7 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
               <span className="badge badge-blue">{settings.pqc.encryptedUsers} akun terenkripsi (Email &amp; WA)</span>
               <span className="badge badge-blue">{settings.pqc.encryptedProjects} project terenkripsi (Customer/Partner)</span>
               <span className="badge badge-blue">{settings.pqc.encryptedPovs} PoV terenkripsi</span>
+              <span className="badge badge-blue">{settings.pqc.encryptedVaultEntries ?? 0} item Vault PoV terenkripsi</span>
               <span className="badge badge-neutral">Secret API tokens terenkripsi</span>
             </div>
           </div>
@@ -535,7 +536,7 @@ export function SettingsView({ user, onProfileUpdated }: SettingsViewProps) {
 
             <h2 className="card-title">AI Advisor &amp; Jadwal Senin</h2>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              Default menggunakan <strong>Cloudflare Workers AI</strong> (kuota gratis harian). File dokumen tidak pernah keluar dari server lokal.
+              Default menggunakan <strong>Cloudflare Workers AI</strong> (kuota gratis harian). File dokumen &amp; isi PoV Vault tidak pernah keluar ke AI. Refresh manual dikunci untuk semua member agar hemat token — otomatis jalan tiap hari kerja pukul <strong>{dailyHour || '07:30'} WIB</strong>.
             </p>
 
             <div className="form-grid">

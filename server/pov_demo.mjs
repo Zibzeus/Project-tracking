@@ -1,5 +1,5 @@
 import { diffFields, recordAudit } from './audit.mjs';
-import { isAdmin, requireAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
+import { isAdmin, isLeaderOrAdmin, requireAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { config } from './config.mjs';
 import { runInTransaction } from './db.mjs';
 import { decryptPii, encryptPii } from './pqc.mjs';
@@ -27,6 +27,126 @@ const POV_STATUSES = ['active', 'won', 'lost', 'cancelled'];
 const POV_LEADS = ['joint', 'disti', 'vendor'];
 const POV_ENGAGEMENTS = ['high', 'waiting_customer', 'low_at_risk', 'other'];
 const CRITERIA_STATUSES = ['in_progress', 'passed', 'failed', 'blocked'];
+const VAULT_TYPES = ['credential', 'license', 'ssh_cli', 'console_url', 'other'];
+const ACCESSORY_CATEGORIES = ['sfp', 'fiber_cable', 'copper_cable', 'tap_splitter', 'power_adapter', 'console_cable', 'other'];
+
+function canAccessPovVault(user, povRow) {
+  if (!user || !povRow) return false;
+  if (isLeaderOrAdmin(user)) return true;
+  return Boolean(
+    (povRow.main_pic_id && povRow.main_pic_id === user.id)
+    || (povRow.backup_pic_id && povRow.backup_pic_id === user.id)
+  );
+}
+
+function listPovVaultEntries(db, povId) {
+  const rows = db.prepare(`
+    SELECT v.*, uc.name AS created_by_name, uu.name AS updated_by_name
+    FROM pov_vault_entries v
+    LEFT JOIN users uc ON uc.id = v.created_by
+    LEFT JOIN users uu ON uu.id = v.updated_by
+    WHERE v.pov_id = ?
+    ORDER BY v.created_at ASC
+  `).all(povId);
+  return rows.map((r) => ({
+    id: r.id,
+    povId: r.pov_id,
+    entryType: r.entry_type,
+    label: r.label,
+    hostUrl: r.host_url || '',
+    username: r.username ? decryptPii(r.username, `pov_vault:user:${r.id}`) : '',
+    secretValue: r.secret_value ? decryptPii(r.secret_value, `pov_vault:secret:${r.id}`) : '',
+    notes: r.notes ? decryptPii(r.notes, `pov_vault:notes:${r.id}`) : '',
+    createdByName: r.created_by_name || '',
+    updatedByName: r.updated_by_name || r.created_by_name || '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
+
+function getAccessoryLoanedQty(db, accessoryId, excludePovId = null) {
+  const row = excludePovId
+    ? db.prepare(`
+        SELECT COALESCE(SUM(pa.qty), 0) AS total
+        FROM pov_accessories pa
+        JOIN povs pv ON pv.id = pa.pov_id
+        WHERE pa.accessory_id = ? AND pv.status = 'active' AND pa.pov_id != ?
+      `).get(accessoryId, excludePovId)
+    : db.prepare(`
+        SELECT COALESCE(SUM(pa.qty), 0) AS total
+        FROM pov_accessories pa
+        JOIN povs pv ON pv.id = pa.pov_id
+        WHERE pa.accessory_id = ? AND pv.status = 'active'
+      `).get(accessoryId);
+  return Number(row?.total || 0);
+}
+
+function listAccessories(db) {
+  const rows = db.prepare(`
+    SELECT a.*, uc.name AS created_by_name, uu.name AS updated_by_name
+    FROM inventory_accessories a
+    LEFT JOIN users uc ON uc.id = a.created_by
+    LEFT JOIN users uu ON uu.id = a.updated_by
+    ORDER BY a.category ASC, a.name ASC
+  `).all();
+
+  const loanRows = db.prepare(`
+    SELECT pa.id AS link_id, pa.accessory_id, pa.pov_id, pa.qty, pa.notes,
+           pv.code AS pov_code, pv.customer_name
+    FROM pov_accessories pa
+    JOIN povs pv ON pv.id = pa.pov_id
+    WHERE pv.status = 'active'
+    ORDER BY pv.code ASC
+  `).all();
+
+  const loansMap = new Map();
+  for (const l of loanRows) {
+    if (!loansMap.has(l.accessory_id)) loansMap.set(l.accessory_id, []);
+    loansMap.get(l.accessory_id).push({
+      linkId: l.link_id,
+      povId: l.pov_id,
+      povCode: l.pov_code,
+      customerName: decPovCustomer({ id: l.pov_id, customer_name: l.customer_name }),
+      qty: Number(l.qty),
+      notes: l.notes || '',
+    });
+  }
+
+  const accessories = rows.map((r) => {
+    const activeLoans = loansMap.get(r.id) || [];
+    const totalQty = Number(r.total_qty);
+    const loanedQty = activeLoans.reduce((sum, l) => sum + l.qty, 0);
+    return {
+      id: r.id,
+      name: r.name,
+      category: r.category,
+      spec: r.spec || '',
+      serialOrAsset: r.serial_or_asset || '',
+      totalQty,
+      loanedQty,
+      availableQty: Math.max(0, totalQty - loanedQty),
+      location: r.location || '',
+      notes: r.notes || '',
+      activeLoans,
+      createdByName: r.created_by_name || '',
+      updatedByName: r.updated_by_name || r.created_by_name || '',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+
+  const totalQty = accessories.reduce((s, a) => s + a.totalQty, 0);
+  const loanedQty = accessories.reduce((s, a) => s + a.loanedQty, 0);
+  return {
+    accessories,
+    summary: {
+      totalTypes: accessories.length,
+      totalQty,
+      loanedQty,
+      availableQty: Math.max(0, totalQty - loanedQty),
+    },
+  };
+}
 
 function daysUntilDate(dateStr, timezone = config.defaultTimezone) {
   if (!dateStr) return null;
@@ -133,7 +253,7 @@ function listDemoUnits(db) {
   return { units, summary: { total, ready, onPov, booked, maintenance, utilizationPct } };
 }
 
-function hydratePovs(db, rows) {
+function hydratePovs(db, rows, user = null) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   const placeholders = ids.map(() => '?').join(',');
@@ -147,6 +267,32 @@ function hydratePovs(db, rows) {
     WHERE l.pov_id IN (${placeholders})
     ORDER BY l.created_at DESC
   `).all(...ids);
+  const vaultCounts = db.prepare(`
+    SELECT pov_id, COUNT(*) AS c FROM pov_vault_entries WHERE pov_id IN (${placeholders}) GROUP BY pov_id
+  `).all(...ids);
+  const vaultCountMap = new Map(vaultCounts.map((v) => [v.pov_id, Number(v.c)]));
+  const accRows = db.prepare(`
+    SELECT pa.id, pa.pov_id, pa.accessory_id, pa.qty, pa.notes,
+           a.name, a.category, a.spec, a.serial_or_asset
+    FROM pov_accessories pa
+    JOIN inventory_accessories a ON a.id = pa.accessory_id
+    WHERE pa.pov_id IN (${placeholders})
+    ORDER BY a.category ASC, a.name ASC
+  `).all(...ids);
+  const accMap = new Map();
+  for (const a of accRows) {
+    if (!accMap.has(a.pov_id)) accMap.set(a.pov_id, []);
+    accMap.get(a.pov_id).push({
+      id: a.id,
+      accessoryId: a.accessory_id,
+      name: a.name,
+      category: a.category,
+      spec: a.spec || '',
+      serialOrAsset: a.serial_or_asset || '',
+      qty: Number(a.qty),
+      notes: a.notes || '',
+    });
+  }
   const logMap = new Map();
   for (const l of logRows) {
     if (!logMap.has(l.pov_id)) logMap.set(l.pov_id, []);
@@ -215,6 +361,9 @@ function hydratePovs(db, rows) {
         total: criteria.length,
       },
       logs: logMap.get(r.id) || [],
+      vaultCount: vaultCountMap.get(r.id) || 0,
+      canAccessVault: canAccessPovVault(user, r),
+      accessories: accMap.get(r.id) || [],
       createdByName: r.created_by_name || '',
       updatedByName: r.updated_by_name || r.created_by_name || '',
       createdAt: r.created_at,
@@ -223,7 +372,7 @@ function hydratePovs(db, rows) {
   });
 }
 
-function getPovById(db, povId) {
+function getPovById(db, povId, user = null) {
   const row = db.prepare(`
     SELECT pv.*,
            p.code AS project_code,
@@ -244,7 +393,7 @@ function getPovById(db, povId) {
     LEFT JOIN users uu ON uu.id = pv.updated_by
     WHERE pv.id = ?
   `).get(povId);
-  return row ? hydratePovs(db, [row])[0] : null;
+  return row ? hydratePovs(db, [row], user)[0] : null;
 }
 
 export function listExpiringPovs(db, withinDays = 14) {
@@ -389,8 +538,109 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     }
   }
 
-  if (req.method === 'GET' && pathname === '/api/povs') {
+  if (req.method === 'GET' && pathname === '/api/accessories') {
     requireAuth(db, req);
+    sendJson(res, 200, listAccessories(db));
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/accessories') {
+    const { user } = requireAuth(db, req);
+    const body = await readJsonBody(req);
+    const name = String(body.name || '').trim();
+    if (name.length < 2) throw new HttpError(400, 'Nama aksesoris wajib diisi.');
+    const category = ACCESSORY_CATEGORIES.includes(body.category) ? body.category : 'other';
+    const totalQty = Number.parseInt(String(body.totalQty ?? '1'), 10);
+    if (!Number.isInteger(totalQty) || totalQty < 0) {
+      throw new HttpError(400, 'Total stok harus berupa angka bulat >= 0.');
+    }
+    const id = newId();
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO inventory_accessories (id, name, category, spec, serial_or_asset, total_qty, location, notes, created_by, updated_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, name.slice(0, 140), category,
+      String(body.spec || '').trim().slice(0, 200),
+      String(body.serialOrAsset || '').trim().slice(0, 120),
+      totalQty,
+      String(body.location || 'Office Jakarta').trim().slice(0, 120),
+      String(body.notes || '').trim().slice(0, 1000),
+      user.id, user.id, now, now
+    );
+    recordAudit(db, { entityType: 'accessory', entityId: id, entityLabel: name, action: 'created', user, summary: `Aksesoris ditambahkan (${category}, stok ${totalQty}).`, now });
+    const accessory = listAccessories(db).accessories.find((a) => a.id === id);
+    sendJson(res, 201, { accessory });
+    return true;
+  }
+
+  const accMatch = pathname.match(/^\/api\/accessories\/([^/]+)$/);
+  if (accMatch) {
+    const { user } = requireAuth(db, req);
+    const accId = decodeURIComponent(accMatch[1]);
+    const existing = db.prepare('SELECT * FROM inventory_accessories WHERE id = ?').get(accId);
+    if (!existing) throw new HttpError(404, 'Aksesoris tidak ditemukan.');
+
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+      if (name.length < 2) throw new HttpError(400, 'Nama aksesoris wajib diisi.');
+      const category = body.category !== undefined && ACCESSORY_CATEGORIES.includes(body.category) ? body.category : existing.category;
+      const loanedQty = getAccessoryLoanedQty(db, accId);
+      const totalQty = body.totalQty !== undefined ? Number.parseInt(String(body.totalQty), 10) : Number(existing.total_qty);
+      if (!Number.isInteger(totalQty) || totalQty < 0) {
+        throw new HttpError(400, 'Total stok harus berupa angka bulat >= 0.');
+      }
+      if (totalQty < loanedQty) {
+        throw new HttpError(400, `Total stok tidak boleh kurang dari jumlah yang sedang dipinjam di PoV aktif (${loanedQty}).`);
+      }
+      const spec = body.spec !== undefined ? String(body.spec).trim().slice(0, 200) : existing.spec;
+      const serialOrAsset = body.serialOrAsset !== undefined ? String(body.serialOrAsset).trim().slice(0, 120) : existing.serial_or_asset;
+      const location = body.location !== undefined ? String(body.location).trim().slice(0, 120) : existing.location;
+      const notes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : existing.notes;
+      const now = nowIso();
+      db.prepare(`
+        UPDATE inventory_accessories
+        SET name = ?, category = ?, spec = ?, serial_or_asset = ?, total_qty = ?, location = ?, notes = ?, updated_by = ?, updated_at = ?
+        WHERE id = ?
+      `).run(name, category, spec, serialOrAsset, totalQty, location, notes, user.id, now, accId);
+      recordAudit(db, {
+        entityType: 'accessory',
+        entityId: accId,
+        entityLabel: name,
+        action: 'updated',
+        user,
+        changes: diffFields(existing, { name, category, spec, total_qty: totalQty, location, notes }, [
+          { key: 'name', label: 'Nama' },
+          { key: 'category', label: 'Kategori' },
+          { key: 'total_qty', label: 'Total Stok' },
+          { key: 'location', label: 'Lokasi' },
+        ]),
+        now,
+      });
+      const accessory = listAccessories(db).accessories.find((a) => a.id === accId);
+      sendJson(res, 200, { accessory });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      requireLeaderOrAdmin(user);
+      const loanedQty = getAccessoryLoanedQty(db, accId);
+      if (loanedQty > 0) {
+        throw new HttpError(409, `Aksesoris masih dipinjam pada PoV aktif (${loanedQty} unit). Lepas atau tutup PoV terkait terlebih dahulu.`);
+      }
+      runInTransaction(db, () => {
+        db.prepare('DELETE FROM pov_accessories WHERE accessory_id = ?').run(accId);
+        db.prepare('DELETE FROM inventory_accessories WHERE id = ?').run(accId);
+        recordAudit(db, { entityType: 'accessory', entityId: accId, entityLabel: existing.name, action: 'deleted', user, summary: 'Aksesoris dihapus dari inventaris.' });
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
+  if (req.method === 'GET' && pathname === '/api/povs') {
+    const { user } = requireAuth(db, req);
     const rows = db.prepare(`
       SELECT pv.*,
              p.code AS project_code,
@@ -411,7 +661,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       LEFT JOIN users uu ON uu.id = pv.updated_by
       ORDER BY pv.status = 'active' DESC, COALESCE(pv.license_expiry, '9999-12-31') ASC, pv.updated_at DESC
     `).all();
-    sendJson(res, 200, { povs: hydratePovs(db, rows) });
+    sendJson(res, 200, { povs: hydratePovs(db, rows, user) });
     return true;
   }
 
@@ -461,12 +711,33 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           if (title) ins.run(newId(), id, title.slice(0, 200), 'in_progress', '', now, now);
         }
       }
+      if (Array.isArray(body.accessories) && body.accessories.length > 0) {
+        const insAcc = db.prepare(`
+          INSERT INTO pov_accessories (id, pov_id, accessory_id, qty, notes, assigned_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(pov_id, accessory_id) DO UPDATE SET qty = excluded.qty, notes = excluded.notes, updated_at = excluded.updated_at
+        `);
+        for (const item of body.accessories) {
+          const accId = String(item?.accessoryId || '').trim();
+          const qty = Number.parseInt(String(item?.qty ?? '1'), 10);
+          if (!accId || !Number.isInteger(qty) || qty < 1) continue;
+          const acc = db.prepare('SELECT id, name, total_qty FROM inventory_accessories WHERE id = ?').get(accId);
+          if (!acc) throw new HttpError(400, 'Aksesoris yang dipilih tidak ditemukan.');
+          if (status === 'active') {
+            const avail = Math.max(0, Number(acc.total_qty) - getAccessoryLoanedQty(db, accId, id));
+            if (qty > avail) {
+              throw new HttpError(400, `Stok ${acc.name} tidak mencukupi (tersedia ${avail}).`);
+            }
+          }
+          insAcc.run(newId(), id, accId, qty, String(item?.notes || '').trim().slice(0, 240), user.id, now, now);
+        }
+      }
       if (demoUnitId && status === 'active') {
         assignDemoUnit(db, demoUnitId, { code, project_id: projectId, customer_name: customerName, main_pic_id: mainPicId }, user.id, now);
       }
       recordAudit(db, { entityType: 'pov', entityId: id, entityLabel: `${code} · ${customerName}`, action: 'created', user, summary: `PoV baru dibuat (${customStage || POV_STAGE_LABEL_MAP[body.stage || 'pre_pov'] || body.stage || 'pre_pov'}).`, now });
     });
-    sendJson(res, 201, { pov: getPovById(db, id) });
+    sendJson(res, 201, { pov: getPovById(db, id, user) });
     return true;
   }
 
@@ -552,12 +823,20 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           assignDemoUnit(db, nextDemoUnitId, { code: existing.code, project_id: nextProjectId, customer_name: nextCustomer, main_pic_id: nextMainPic }, user.id, now);
         }
 
+        let returnedAccSummary = '';
+        if (nextStatus !== 'active' && existing.status === 'active') {
+          const accReturned = db.prepare('SELECT COALESCE(SUM(qty), 0) AS total FROM pov_accessories WHERE pov_id = ?').get(povId);
+          const count = Number(accReturned?.total || 0);
+          if (count > 0) returnedAccSummary = ` (${count} unit aksesoris otomatis kembali ke stok ready)`;
+        }
+
         recordAudit(db, {
           entityType: 'pov',
           entityId: povId,
           entityLabel: `${existing.code} · ${nextCustomer}`,
           action: 'updated',
           user,
+          summary: returnedAccSummary ? `PoV ditutup${returnedAccSummary}.` : '',
           changes: diffFields(existing, {
             ...existing,
             stage: nextStage,
@@ -578,7 +857,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         });
       });
 
-      sendJson(res, 200, { pov: getPovById(db, povId) });
+      sendJson(res, 200, { pov: getPovById(db, povId, user) });
       return true;
     }
 
@@ -611,7 +890,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       .run(newId(), povId, title.slice(0, 200), CRITERIA_STATUSES.includes(body.status) ? body.status : 'in_progress', String(body.notes || '').trim(), now, now);
     db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
     recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: `Menambah kriteria PoV: "${title}".`, now });
-    sendJson(res, 201, { pov: getPovById(db, povId) });
+    sendJson(res, 201, { pov: getPovById(db, povId, user) });
     return true;
   }
 
@@ -634,7 +913,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         .run(nextTitle, nextStatus, nextNotes, now, cid);
       db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
       recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: `Kriteria "${nextTitle}": ${existing.status} → ${nextStatus}.`, now });
-      sendJson(res, 200, { pov: getPovById(db, povId) });
+      sendJson(res, 200, { pov: getPovById(db, povId, user) });
       return true;
     }
     if (req.method === 'DELETE') {
@@ -642,7 +921,179 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
       db.prepare('DELETE FROM pov_criteria WHERE id = ? AND pov_id = ?').run(cid, povId);
       db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
       recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'criteria_updated', user, summary: 'Menghapus kriteria PoV.', now });
-      sendJson(res, 200, { pov: getPovById(db, povId) });
+      sendJson(res, 200, { pov: getPovById(db, povId, user) });
+      return true;
+    }
+  }
+
+  const povAccAddMatch = pathname.match(/^\/api\/povs\/([^/]+)\/accessories$/);
+  if (req.method === 'POST' && povAccAddMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(povAccAddMatch[1]);
+    const pov = db.prepare('SELECT id, code, customer_name, status FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const body = await readJsonBody(req);
+    const accessoryId = String(body.accessoryId || '').trim();
+    const qty = Number.parseInt(String(body.qty ?? '1'), 10);
+    if (!accessoryId) throw new HttpError(400, 'Pilih aksesoris terlebih dahulu.');
+    if (!Number.isInteger(qty) || qty < 1) throw new HttpError(400, 'Jumlah harus minimal 1.');
+    const acc = db.prepare('SELECT id, name, total_qty FROM inventory_accessories WHERE id = ?').get(accessoryId);
+    if (!acc) throw new HttpError(404, 'Aksesoris tidak ditemukan.');
+    if (pov.status === 'active') {
+      const available = Math.max(0, Number(acc.total_qty) - getAccessoryLoanedQty(db, accessoryId, povId));
+      if (qty > available) {
+        throw new HttpError(400, `Stok ${acc.name} tidak mencukupi (tersedia ${available}).`);
+      }
+    }
+    const now = nowIso();
+    const notes = String(body.notes || '').trim().slice(0, 240);
+    db.prepare(`
+      INSERT INTO pov_accessories (id, pov_id, accessory_id, qty, notes, assigned_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pov_id, accessory_id) DO UPDATE SET qty = excluded.qty, notes = excluded.notes, assigned_by = excluded.assigned_by, updated_at = excluded.updated_at
+    `).run(newId(), povId, accessoryId, qty, notes, user.id, now, now);
+    db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+    recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'accessory_linked', user, summary: `Menautkan aksesoris "${acc.name}" (${qty} unit).`, now });
+    sendJson(res, 200, { pov: getPovById(db, povId, user) });
+    return true;
+  }
+
+  const povAccDelMatch = pathname.match(/^\/api\/povs\/([^/]+)\/accessories\/([^/]+)$/);
+  if (req.method === 'DELETE' && povAccDelMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(povAccDelMatch[1]);
+    const linkId = decodeURIComponent(povAccDelMatch[2]);
+    const pov = db.prepare('SELECT id, code, customer_name FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const link = db.prepare(`
+      SELECT pa.id, pa.qty, a.name FROM pov_accessories pa
+      JOIN inventory_accessories a ON a.id = pa.accessory_id
+      WHERE pa.id = ? AND pa.pov_id = ?
+    `).get(linkId, povId);
+    if (!link) throw new HttpError(404, 'Tautan aksesoris tidak ditemukan.');
+    const now = nowIso();
+    db.prepare('DELETE FROM pov_accessories WHERE id = ? AND pov_id = ?').run(linkId, povId);
+    db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+    recordAudit(db, { entityType: 'pov', entityId: povId, entityLabel: `${pov.code} · ${decPovCustomer(pov)}`, action: 'accessory_unlinked', user, summary: `Melepas aksesoris "${link.name}" (${link.qty} unit) kembali ke stok.`, now });
+    sendJson(res, 200, { pov: getPovById(db, povId, user) });
+    return true;
+  }
+
+  const vaultBaseMatch = pathname.match(/^\/api\/povs\/([^/]+)\/vault$/);
+  if (vaultBaseMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(vaultBaseMatch[1]);
+    const pov = db.prepare('SELECT id, code, customer_name, main_pic_id, backup_pic_id FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    if (!canAccessPovVault(user, pov)) {
+      throw new HttpError(403, 'Akses Vault ditolak. Hanya Main PIC, Backup PIC PoV ini, Leader Team, atau Administrator yang diizinkan.');
+    }
+
+    if (req.method === 'GET') {
+      sendJson(res, 200, { entries: listPovVaultEntries(db, povId) });
+      return true;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const label = String(body.label || '').trim();
+      if (label.length < 2) throw new HttpError(400, 'Label kredensial/license wajib diisi.');
+      const entryType = VAULT_TYPES.includes(body.entryType) ? body.entryType : 'credential';
+      const id = newId();
+      const now = nowIso();
+      const hostUrl = String(body.hostUrl || '').trim().slice(0, 300);
+      const usernamePlain = String(body.username || '').trim().slice(0, 240);
+      const secretPlain = String(body.secretValue || '').slice(0, 2000);
+      const notesPlain = String(body.notes || '').trim().slice(0, 2000);
+      db.prepare(`
+        INSERT INTO pov_vault_entries (
+          id, pov_id, entry_type, label, host_url, username, secret_value, notes, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, povId, entryType, label.slice(0, 140), hostUrl,
+        usernamePlain ? encryptPii(usernamePlain, `pov_vault:user:${id}`) : '',
+        secretPlain ? encryptPii(secretPlain, `pov_vault:secret:${id}`) : '',
+        notesPlain ? encryptPii(notesPlain, `pov_vault:notes:${id}`) : '',
+        user.id, user.id, now, now
+      );
+      recordAudit(db, {
+        entityType: 'pov_vault',
+        entityId: povId,
+        entityLabel: `${pov.code} · ${decPovCustomer(pov)}`,
+        action: 'created',
+        user,
+        summary: `Menambah item Vault "${label.slice(0, 100)}" (${entryType}).`,
+        now,
+      });
+      const entries = listPovVaultEntries(db, povId);
+      sendJson(res, 201, { entry: entries.find((e) => e.id === id), entries });
+      return true;
+    }
+  }
+
+  const vaultItemMatch = pathname.match(/^\/api\/povs\/([^/]+)\/vault\/([^/]+)$/);
+  if (vaultItemMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(vaultItemMatch[1]);
+    const entryId = decodeURIComponent(vaultItemMatch[2]);
+    const pov = db.prepare('SELECT id, code, customer_name, main_pic_id, backup_pic_id FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    if (!canAccessPovVault(user, pov)) {
+      throw new HttpError(403, 'Akses Vault ditolak. Hanya Main PIC, Backup PIC PoV ini, Leader Team, atau Administrator yang diizinkan.');
+    }
+    const existing = db.prepare('SELECT * FROM pov_vault_entries WHERE id = ? AND pov_id = ?').get(entryId, povId);
+    if (!existing) throw new HttpError(404, 'Item Vault tidak ditemukan.');
+
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const label = body.label !== undefined ? String(body.label).trim() : existing.label;
+      if (label.length < 2) throw new HttpError(400, 'Label kredensial/license wajib diisi.');
+      const entryType = body.entryType !== undefined && VAULT_TYPES.includes(body.entryType) ? body.entryType : existing.entry_type;
+      const hostUrl = body.hostUrl !== undefined ? String(body.hostUrl).trim().slice(0, 300) : existing.host_url;
+      const encUser = body.username !== undefined
+        ? (String(body.username).trim() ? encryptPii(String(body.username).trim().slice(0, 240), `pov_vault:user:${entryId}`) : '')
+        : existing.username;
+      const encSecret = body.clearSecret
+        ? ''
+        : body.secretValue !== undefined && String(body.secretValue) !== ''
+          ? encryptPii(String(body.secretValue).slice(0, 2000), `pov_vault:secret:${entryId}`)
+          : existing.secret_value;
+      const encNotes = body.notes !== undefined
+        ? (String(body.notes).trim() ? encryptPii(String(body.notes).trim().slice(0, 2000), `pov_vault:notes:${entryId}`) : '')
+        : existing.notes;
+      const now = nowIso();
+      db.prepare(`
+        UPDATE pov_vault_entries
+        SET entry_type = ?, label = ?, host_url = ?, username = ?, secret_value = ?, notes = ?, updated_by = ?, updated_at = ?
+        WHERE id = ? AND pov_id = ?
+      `).run(entryType, label.slice(0, 140), hostUrl, encUser, encSecret, encNotes, user.id, now, entryId, povId);
+      recordAudit(db, {
+        entityType: 'pov_vault',
+        entityId: povId,
+        entityLabel: `${pov.code} · ${decPovCustomer(pov)}`,
+        action: 'updated',
+        user,
+        summary: `Memperbarui item Vault "${label.slice(0, 100)}" (${entryType}).`,
+        now,
+      });
+      const entries = listPovVaultEntries(db, povId);
+      sendJson(res, 200, { entry: entries.find((e) => e.id === entryId), entries });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      const now = nowIso();
+      db.prepare('DELETE FROM pov_vault_entries WHERE id = ? AND pov_id = ?').run(entryId, povId);
+      recordAudit(db, {
+        entityType: 'pov_vault',
+        entityId: povId,
+        entityLabel: `${pov.code} · ${decPovCustomer(pov)}`,
+        action: 'deleted',
+        user,
+        summary: `Menghapus item Vault "${existing.label}".`,
+        now,
+      });
+      sendJson(res, 200, { ok: true, entries: listPovVaultEntries(db, povId) });
       return true;
     }
   }
@@ -690,7 +1141,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
         }
       }
     });
-    sendJson(res, 200, { pov: getPovById(db, povId), syncedToProject: Boolean(pov.project_id) });
+    sendJson(res, 200, { pov: getPovById(db, povId, user), syncedToProject: Boolean(pov.project_id) });
     return true;
   }
 

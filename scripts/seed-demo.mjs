@@ -392,6 +392,49 @@ insPovLog.run(newId(), 'pov-01', 'u-dina', 'Dina Maharani', 'Year End Monitoring
 insPovLog.run(newId(), 'pov-01', 'u-rina', 'Rina Kusuma', 'W2 Workshop', 'Workshop deteksi ancaman bersama SOC selesai', 'Jadwalkan Wrap-Up eksekutif', isoDaysAgo(4));
 insPovLog.run(newId(), 'pov-02', 'u-dina', 'Dina Maharani', 'Data Feed Validation', '50 agent Windows & Linux berhasil melapor ke tenant demo', 'Lanjut aktivasi Identity Protection pada DC lab', isoDaysAgo(2));
 
+// 7b. Inventaris Aksesoris & PoV Links + PQC-encrypted Demo Vault
+const insAcc = db.prepare(`
+  INSERT INTO inventory_accessories (id, name, category, spec, serial_or_asset, total_qty, location, notes, created_by, updated_by, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+const accSpec = [
+  ['acc-sfp-10g', 'SFP+ 10G SR Multimode', 'sfp', '850nm LC Duplex', 'VTI-ACC-SFP10', 10, 'Office Jakarta', 'Kompatibel ExtraHop EDA 6200 & switch core', 'u-najib'],
+  ['acc-fiber-om4', 'Fiber Patch Cord LC-LC OM4', 'fiber_cable', '5 meter Multimode', 'VTI-ACC-OM4-5M', 12, 'Office Jakarta', 'Kabel optik utama PoV', 'u-najib'],
+  ['acc-tap-10g', 'Network TAP 10G Optical 50/50', 'tap_splitter', 'SM/MM LC Passive', 'VTI-TAP-10G-01', 3, 'Office Jakarta', 'Untuk capture mirror tanpa SPAN load', 'u-rina'],
+  ['acc-console', 'Kabel Console USB to RJ45', 'console_cable', 'FTDI 1.8m', 'VTI-CON-01', 6, 'Tas SE Jakarta', 'Initial setup sensor di lokasi customer', 'u-bima'],
+  ['acc-pwr-c13', 'Power Cord C13-C14', 'power_adapter', '2m 10A PDU Rack', 'VTI-PWR-C13', 8, 'Office Jakarta', 'Kabel power rak datacenter', 'u-dina'],
+];
+for (const a of accSpec) {
+  insAcc.run(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[8], isoDaysAgo(20), isoDaysAgo(2));
+}
+const insPovAcc = db.prepare(`
+  INSERT INTO pov_accessories (id, pov_id, accessory_id, qty, notes, assigned_by, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`);
+insPovAcc.run(newId(), 'pov-01', 'acc-sfp-10g', 4, 'Dual port uplink & TAP feed EDA 6200', 'u-rina', isoDaysAgo(12), isoDaysAgo(12));
+insPovAcc.run(newId(), 'pov-01', 'acc-fiber-om4', 4, 'Patch cord rack core ke sensor', 'u-rina', isoDaysAgo(12), isoDaysAgo(12));
+insPovAcc.run(newId(), 'pov-01', 'acc-tap-10g', 1, 'Dipasang di core switch DC Jakarta', 'u-rina', isoDaysAgo(12), isoDaysAgo(12));
+insPovAcc.run(newId(), 'pov-02', 'acc-console', 1, 'Cadangan onsite setup', 'u-dina', isoDaysAgo(8), isoDaysAgo(8));
+
+const insVault = db.prepare(`
+  INSERT INTO pov_vault_entries (id, pov_id, entry_type, label, host_url, username, secret_value, notes, created_by, updated_by, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+const demoVaults = [
+  ['vlt-01', 'pov-01', 'credential', 'ExtraHop EDA 6200 Web UI', 'https://10.200.10.15', 'setup', 'Demo-Sensor-UI#2026', 'Akses admin sensor demo Bank Nusantara (VLAN 99 MGMT).', 'u-rina'],
+  ['vlt-02', 'pov-01', 'ssh_cli', 'ExtraHop Sensor SSH / CLI', '10.200.10.15:22', 'shell', 'Demo-SSH-Shell!98', 'Gunakan untuk cek status capture interface & tcpdump.', 'u-rina'],
+  ['vlt-03', 'pov-01', 'license', 'Reveal(x) 360 PoV License Code', 'https://extrahop.cloud', '', 'EH-POV-DEMO-2026-99A8-77B2-CC41', 'License demo berlaku H-5, koordinasikan perpanjangan bila wrap-up mundur.', 'u-najib'],
+];
+for (const v of demoVaults) {
+  insVault.run(
+    v[0], v[1], v[2], v[3], v[4],
+    v[5] ? encryptPii(v[5], `pov_vault:user:${v[0]}`) : '',
+    v[6] ? encryptPii(v[6], `pov_vault:secret:${v[0]}`) : '',
+    v[7] ? encryptPii(v[7], `pov_vault:notes:${v[0]}`) : '',
+    v[8], v[8], isoDaysAgo(12), isoDaysAgo(2)
+  );
+}
+
 // 8. BOM & VM Sizing Quotes (4 quotes including v1 & v2 Primary)
 const insQuote = db.prepare(`
   INSERT INTO sizing_quotes (id, code, project_id, product_id, title, quote_type, version_num, is_primary, bom_items_json, vm_specs_json, notes, created_by, updated_by, created_at, updated_at)

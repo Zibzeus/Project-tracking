@@ -45,6 +45,7 @@ import { SizingHubView } from './components/SizingHubView';
 import { TeamView } from './components/TeamView';
 import { WorkloadView } from './components/WorkloadView';
 import {
+  type AccessoriesResponse,
   type DemoUnitsResponse,
   isLeaderOrAdmin,
   maskCustomerName,
@@ -95,6 +96,7 @@ export default function App() {
   const [requestsData, setRequestsData] = useState<RequestsResponse | null>(null);
   const [povs, setPovs] = useState<PovItem[]>([]);
   const [demoUnits, setDemoUnits] = useState<DemoUnitsResponse | null>(null);
+  const [accessoriesData, setAccessoriesData] = useState<AccessoriesResponse | null>(null);
   const [sizingQuotes, setSizingQuotes] = useState<SizingQuote[]>([]);
   const [sizingModules, setSizingModules] = useState<ProductModule[]>([]);
   const [showcaseItems, setShowcaseItems] = useState<ShowcaseItem[]>([]);
@@ -148,6 +150,7 @@ export default function App() {
       api.listRequests(signal),
       api.listPovs(signal),
       api.listDemoUnits(signal),
+      api.listAccessories(signal),
       api.listSizingQuotes(undefined, signal),
       api.listSizingModules(signal),
       api.listShowcase(signal),
@@ -160,10 +163,11 @@ export default function App() {
     if (results[4].status === 'fulfilled') setRequestsData(results[4].value);
     if (results[5].status === 'fulfilled') setPovs(results[5].value.povs);
     if (results[6].status === 'fulfilled') setDemoUnits(results[6].value);
-    if (results[7].status === 'fulfilled') setSizingQuotes(results[7].value.quotes);
-    if (results[8].status === 'fulfilled') setSizingModules(results[8].value.modules);
-    if (results[9].status === 'fulfilled') setShowcaseItems(results[9].value.items);
-    if (results[10].status === 'fulfilled') setSyncMeetings(results[10].value.meetings);
+    if (results[7].status === 'fulfilled') setAccessoriesData(results[7].value);
+    if (results[8].status === 'fulfilled') setSizingQuotes(results[8].value.quotes);
+    if (results[9].status === 'fulfilled') setSizingModules(results[9].value.modules);
+    if (results[10].status === 'fulfilled') setShowcaseItems(results[10].value.items);
+    if (results[11].status === 'fulfilled') setSyncMeetings(results[11].value.meetings);
   }, []);
 
   useEffect(() => {
@@ -446,7 +450,7 @@ export default function App() {
             <span className="nav-btn-inner">
               {page === 'hardware' && !selectedProjectId ? <span className="nav-dot" /> : null}
               <IconServer size={16} />
-              Demo Units
+              Demo Units &amp; Inventaris
             </span>
           </button>
           <button type="button" className="nav-btn" aria-current={page === 'postsales' && !selectedProjectId ? 'page' : undefined} onClick={() => goPage('postsales')}>
@@ -620,6 +624,7 @@ export default function App() {
               projects={projects}
               products={products}
               demoUnits={demoUnits?.units || []}
+              accessories={accessoriesData?.accessories || []}
               povs={povs}
               privacyMask={privacyMask}
               onRefresh={() => void refreshAll()}
@@ -633,6 +638,7 @@ export default function App() {
               users={users}
               products={products}
               data={demoUnits}
+              accessoriesData={accessoriesData}
               privacyMask={privacyMask}
               onRefresh={() => void refreshAll()}
             />

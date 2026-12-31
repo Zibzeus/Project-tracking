@@ -362,6 +362,12 @@ export interface DashboardAiResponse {
   dailyPersonal: AiBriefing | null;
   dailyManager: AiBriefing | null;
   mondayWeekly: AiBriefing | null;
+  schedule?: {
+    timezone: string;
+    dailyHour: string;
+    mondayHour: string;
+    strictManualLock: boolean;
+  };
 }
 
 export interface StorageInfo {
@@ -410,6 +416,7 @@ export interface AppSettings {
     encryptedUsers: number;
     encryptedProjects: number;
     encryptedPovs: number;
+    encryptedVaultEntries?: number;
   };
   storage: StorageInfo;
 }
@@ -728,6 +735,90 @@ export interface PovLogEntry {
   createdAt: string;
 }
 
+export type VaultEntryType = 'credential' | 'license' | 'ssh_cli' | 'console_url' | 'other';
+export type AccessoryCategory = 'sfp' | 'fiber_cable' | 'copper_cable' | 'tap_splitter' | 'power_adapter' | 'console_cable' | 'other';
+
+export const VAULT_TYPE_LABELS: Record<VaultEntryType, string> = {
+  credential: 'Web / Sensor Login',
+  license: 'License Code',
+  ssh_cli: 'SSH / CLI Access',
+  console_url: 'Console / Management URL',
+  other: 'Lainnya',
+};
+
+export const ACCESSORY_CATEGORY_LABELS: Record<AccessoryCategory, string> = {
+  sfp: 'SFP / Transceiver',
+  fiber_cable: 'Kabel Fiber',
+  copper_cable: 'Kabel LAN / Copper',
+  tap_splitter: 'Network TAP',
+  power_adapter: 'Power / Adapter',
+  console_cable: 'Kabel Console',
+  other: 'Lainnya',
+};
+
+export interface PovVaultEntry {
+  id: string;
+  povId: string;
+  entryType: VaultEntryType;
+  label: string;
+  hostUrl: string;
+  username: string;
+  secretValue: string;
+  notes: string;
+  createdByName: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccessoryLoan {
+  linkId: string;
+  povId: string;
+  povCode: string;
+  customerName: string;
+  qty: number;
+  notes: string;
+}
+
+export interface InventoryAccessory {
+  id: string;
+  name: string;
+  category: AccessoryCategory;
+  spec: string;
+  serialOrAsset: string;
+  totalQty: number;
+  loanedQty: number;
+  availableQty: number;
+  location: string;
+  notes: string;
+  activeLoans: AccessoryLoan[];
+  createdByName: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccessoriesResponse {
+  accessories: InventoryAccessory[];
+  summary: {
+    totalTypes: number;
+    totalQty: number;
+    loanedQty: number;
+    availableQty: number;
+  };
+}
+
+export interface PovAccessoryLink {
+  id: string;
+  accessoryId: string;
+  name: string;
+  category: AccessoryCategory;
+  spec: string;
+  serialOrAsset: string;
+  qty: number;
+  notes: string;
+}
+
 export interface PovItem {
   id: string;
   code: string;
@@ -760,6 +851,9 @@ export interface PovItem {
   criteria: PovCriteria[];
   criteriaSummary: { passed: number; total: number };
   logs?: PovLogEntry[];
+  vaultCount?: number;
+  canAccessVault?: boolean;
+  accessories?: PovAccessoryLink[];
   createdByName?: string;
   updatedByName?: string;
   createdAt?: string;

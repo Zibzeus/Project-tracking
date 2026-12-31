@@ -1,7 +1,8 @@
 import { diffFields, listEntityAudit, recordAudit } from './audit.mjs';
-import { isAdmin, isLeaderOrAdmin, requireAuth } from './auth.mjs';
+import { isAdmin, isLeaderOrAdmin, requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
 import { decryptPii, encryptPii } from './pqc.mjs';
+import { notifyLeaderBackupApproval, notifyRequesterBackupDecision } from './whatsapp.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 
 function decClient(row) {
@@ -72,7 +73,8 @@ function syncPhaseFromTrackStage(track, stage) {
 
 export function getProjectMemberRole(db, projectId, userId) {
   const row = db.prepare(`
-    SELECT assignment_role FROM project_members WHERE project_id = ? AND user_id = ?
+    SELECT assignment_role FROM project_members
+    WHERE project_id = ? AND user_id = ? AND approval_status = 'approved'
   `).get(projectId, userId);
   return row ? row.assignment_role : null;
 }
@@ -113,10 +115,14 @@ function hydrateProjects(db, rows, currentUserId) {
   const placeholders = ids.map(() => '?').join(',');
 
   const memberRows = db.prepare(`
-    SELECT pm.project_id, pm.user_id, pm.assignment_role, pm.created_at,
-           u.name, u.email, u.role
+    SELECT pm.project_id, pm.user_id, pm.assignment_role, pm.approval_status, pm.added_by, pm.approval_note, pm.created_at,
+           u.name, u.email, u.role,
+           ab.name AS added_by_name,
+           ap.name AS approved_by_name
     FROM project_members pm
     JOIN users u ON u.id = pm.user_id
+    LEFT JOIN users ab ON ab.id = pm.added_by
+    LEFT JOIN users ap ON ap.id = pm.approved_by
     WHERE pm.project_id IN (${placeholders})
     ORDER BY pm.assignment_role = 'pic' DESC, u.name ASC
   `).all(...ids);
@@ -174,16 +180,28 @@ function hydrateProjects(db, rows, currentUserId) {
   }
 
   const memberMap = new Map();
+  const pendingMemberMap = new Map();
   for (const m of memberRows) {
-    if (!memberMap.has(m.project_id)) memberMap.set(m.project_id, []);
-    memberMap.get(m.project_id).push({
+    const entry = {
       userId: m.user_id,
       name: m.name,
       email: m.email ? decryptPii(m.email, `users:email:${m.user_id}`) : '',
       userRole: m.role,
       assignmentRole: m.assignment_role,
+      approvalStatus: m.approval_status || 'approved',
+      addedBy: m.added_by || null,
+      addedByName: m.added_by_name || '',
+      approvedByName: m.approved_by_name || '',
+      approvalNote: m.approval_note || '',
       createdAt: m.created_at,
-    });
+    };
+    if (entry.approvalStatus === 'pending') {
+      if (!pendingMemberMap.has(m.project_id)) pendingMemberMap.set(m.project_id, []);
+      pendingMemberMap.get(m.project_id).push(entry);
+    } else {
+      if (!memberMap.has(m.project_id)) memberMap.set(m.project_id, []);
+      memberMap.get(m.project_id).push(entry);
+    }
   }
 
   const productMap = new Map();
@@ -242,6 +260,7 @@ function hydrateProjects(db, rows, currentUserId) {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       members,
+      pendingMembers: pendingMemberMap.get(row.id) || [],
       products: productMap.get(row.id) || [],
       myAssignmentRole: myMembership ? myMembership.assignmentRole : null,
       documentCount: docs.count,
@@ -362,7 +381,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const params = [];
 
     if (scope === 'mine') {
-      clauses.push('EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = ?)');
+      clauses.push("EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = ? AND pm.approval_status = 'approved')");
       params.push(user.id);
     }
     if (track && PROJECT_TRACKS.includes(track)) {
@@ -386,7 +405,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       params.push(productId);
     }
     if (unassignedOnly) {
-      clauses.push('NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id)');
+      clauses.push("NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.approval_status = 'approved')");
     }
     if (noActivityParam === '1' || noActivityParam === '0') {
       clauses.push('p.no_current_activity = ?');
@@ -483,21 +502,32 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       }
 
       const insertMember = db.prepare(`
-        INSERT OR REPLACE INTO project_members (project_id, user_id, assignment_role, added_by, created_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT OR REPLACE INTO project_members (
+          project_id, user_id, assignment_role, added_by, approval_status, approved_by, approved_at, approval_note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
+      const pendingNotifyList = [];
       let creatorIncluded = false;
+      let approvedSubPicCount = 0;
+      const autoApproveAll = isLeaderOrAdmin(user);
       for (const item of memberInputs) {
         if (!item || typeof item.userId !== 'string') continue;
-        const targetUser = db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').get(item.userId);
+        const targetUser = db.prepare('SELECT id, name FROM users WHERE id = ? AND is_active = 1').get(item.userId);
         if (!targetUser) continue;
         const assignmentRole = ASSIGNMENT_ROLES.includes(item.assignmentRole) ? item.assignmentRole : 'sub_pic';
-        insertMember.run(id, targetUser.id, assignmentRole, user.id, now);
+        const needsApproval = assignmentRole === 'sub_pic' && approvedSubPicCount >= 1 && !autoApproveAll;
+        if (needsApproval) {
+          insertMember.run(id, targetUser.id, assignmentRole, user.id, 'pending', null, null, '', now);
+          pendingNotifyList.push(targetUser.name);
+        } else {
+          insertMember.run(id, targetUser.id, assignmentRole, user.id, 'approved', user.id, now, '', now);
+          if (assignmentRole === 'sub_pic') approvedSubPicCount += 1;
+        }
         if (targetUser.id === user.id) creatorIncluded = true;
       }
       if (!creatorIncluded && body.assignSelf !== false) {
-        insertMember.run(id, user.id, 'pic', user.id, now);
+        insertMember.run(id, user.id, 'pic', user.id, 'approved', user.id, now, '', now);
       }
 
       const stageLabel = customStage || STAGE_LABEL_MAP[stage] || stage;
@@ -518,11 +548,21 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         now,
       });
 
-      return nextCode;
+      return { nextCode, pendingNotifyList };
     });
 
+    for (const candidateName of code.pendingNotifyList) {
+      void notifyLeaderBackupApproval(db, {
+        kind: 'project',
+        code: code.nextCode,
+        targetLabel: clientName,
+        candidateName,
+        requesterName: user.name,
+      }).catch(() => {});
+    }
+
     const detail = getProjectDetail(db, id, user.id);
-    sendJson(res, 201, { ...detail, code });
+    sendJson(res, 201, { ...detail, code: code.nextCode });
     return true;
   }
 
@@ -809,41 +849,184 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const targetUser = db.prepare('SELECT id, name FROM users WHERE id = ? AND is_active = 1').get(targetUserId);
     if (!targetUser) throw new HttpError(404, 'Anggota tim tidak ditemukan atau nonaktif.');
 
+    const approvedSubPicCount = Number(
+      db.prepare(`
+        SELECT COUNT(*) AS c FROM project_members
+        WHERE project_id = ? AND assignment_role = 'sub_pic' AND approval_status = 'approved' AND user_id != ?
+      `).get(projectId, targetUserId)?.c || 0
+    );
+    const needsApproval = assignmentRole === 'sub_pic' && approvedSubPicCount >= 1 && !isLeaderOrAdmin(user);
+    const reason = String(body.reason || '').trim().slice(0, 300);
     const now = nowIso();
+    const roleText = assignmentRole === 'pic' ? 'PIC' : 'Sub-PIC';
+    const clientPlain = decClient(existing);
+
     runInTransaction(db, () => {
-      db.prepare(`
-        INSERT INTO project_members (project_id, user_id, assignment_role, added_by, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(project_id, user_id) DO UPDATE SET assignment_role = excluded.assignment_role, added_by = excluded.added_by
-      `).run(projectId, targetUserId, assignmentRole, user.id, now);
-      db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
-      const roleText = assignmentRole === 'pic' ? 'PIC' : 'Sub-PIC';
-      db.prepare(`
-        INSERT INTO project_updates (
-          id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
-          stage_label, next_action_snapshot, created_at
-        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?)
-      `).run(
-        newId(),
-        projectId,
-        user.id,
-        `${targetUser.name} ditetapkan sebagai ${roleText}.`,
-        existing.phase,
-        existing.status,
-        existing.progress,
-        existing.custom_stage || STAGE_LABEL_MAP[existing.stage] || existing.stage,
-        now
-      );
-      recordAudit(db, {
-        entityType: 'project',
-        entityId: projectId,
-        entityLabel: `${existing.code} · ${decClient(existing)}`,
-        action: 'member_added',
-        user,
-        summary: `${targetUser.name} ditetapkan sebagai ${roleText}.`,
-        now,
-      });
+      if (needsApproval) {
+        db.prepare(`
+          INSERT INTO project_members (
+            project_id, user_id, assignment_role, added_by, approval_status, approved_by, approved_at, approval_note, created_at
+          ) VALUES (?, ?, ?, ?, 'pending', NULL, NULL, ?, ?)
+          ON CONFLICT(project_id, user_id) DO UPDATE SET
+            assignment_role = excluded.assignment_role,
+            added_by = excluded.added_by,
+            approval_status = 'pending',
+            approved_by = NULL,
+            approved_at = NULL,
+            approval_note = excluded.approval_note,
+            created_at = excluded.created_at
+        `).run(projectId, targetUserId, assignmentRole, user.id, reason, now);
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${clientPlain}`,
+          action: 'member_requested',
+          user,
+          summary: `Mengajukan ${targetUser.name} sebagai Sub-PIC tambahan (menunggu approval Leader)${reason ? `: "${reason}"` : '.'}`,
+          now,
+        });
+      } else {
+        db.prepare(`
+          INSERT INTO project_members (
+            project_id, user_id, assignment_role, added_by, approval_status, approved_by, approved_at, approval_note, created_at
+          ) VALUES (?, ?, ?, ?, 'approved', ?, ?, '', ?)
+          ON CONFLICT(project_id, user_id) DO UPDATE SET
+            assignment_role = excluded.assignment_role,
+            added_by = excluded.added_by,
+            approval_status = 'approved',
+            approved_by = excluded.approved_by,
+            approved_at = excluded.approved_at,
+            approval_note = ''
+        `).run(projectId, targetUserId, assignmentRole, user.id, user.id, now, now);
+        db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
+        db.prepare(`
+          INSERT INTO project_updates (
+            id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+            stage_label, next_action_snapshot, created_at
+          ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?)
+        `).run(
+          newId(),
+          projectId,
+          user.id,
+          `${targetUser.name} ditetapkan sebagai ${roleText}.`,
+          existing.phase,
+          existing.status,
+          existing.progress,
+          existing.custom_stage || STAGE_LABEL_MAP[existing.stage] || existing.stage,
+          now
+        );
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${clientPlain}`,
+          action: 'member_added',
+          user,
+          summary: `${targetUser.name} ditetapkan sebagai ${roleText}.`,
+          now,
+        });
+      }
     });
+
+    if (needsApproval) {
+      void notifyLeaderBackupApproval(db, {
+        kind: 'project',
+        code: existing.code,
+        targetLabel: clientPlain,
+        candidateName: targetUser.name,
+        requesterName: user.name,
+        reason,
+      }).catch(() => {});
+    }
+
+    sendJson(res, 200, { ...getProjectDetail(db, projectId, user.id), pendingApproval: needsApproval });
+    return true;
+  }
+
+  const memberApproveMatch = pathname.match(/^\/api\/projects\/([^/]+)\/members\/([^/]+)\/approve$/);
+  if (req.method === 'POST' && memberApproveMatch) {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const projectId = decodeURIComponent(memberApproveMatch[1]);
+    const targetUserId = decodeURIComponent(memberApproveMatch[2]);
+    const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+    if (!existing) throw new HttpError(404, 'Project tidak ditemukan.');
+    const mem = db.prepare(`
+      SELECT pm.*, u.name AS target_name
+      FROM project_members pm
+      JOIN users u ON u.id = pm.user_id
+      WHERE pm.project_id = ? AND pm.user_id = ? AND pm.approval_status = 'pending'
+    `).get(projectId, targetUserId);
+    if (!mem) throw new HttpError(404, 'Pengajuan Sub-PIC pending tidak ditemukan.');
+
+    const body = await readJsonBody(req);
+    const decision = String(body.decision || '').trim();
+    if (decision !== 'approve' && decision !== 'reject') {
+      throw new HttpError(400, 'Keputusan harus approve atau reject.');
+    }
+    const note = String(body.note || '').trim().slice(0, 300);
+    const now = nowIso();
+    const clientPlain = decClient(existing);
+    const approved = decision === 'approve';
+
+    runInTransaction(db, () => {
+      if (approved) {
+        db.prepare(`
+          UPDATE project_members
+          SET approval_status = 'approved', approved_by = ?, approved_at = ?, approval_note = ?
+          WHERE project_id = ? AND user_id = ?
+        `).run(user.id, now, note || mem.approval_note || '', projectId, targetUserId);
+        db.prepare('UPDATE projects SET last_activity_at = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(now, user.id, now, projectId);
+        db.prepare(`
+          INSERT INTO project_updates (
+            id, project_id, user_id, note, is_blocker, phase_snapshot, status_snapshot, progress_snapshot,
+            stage_label, next_action_snapshot, created_at
+          ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', ?)
+        `).run(
+          newId(),
+          projectId,
+          user.id,
+          `${mem.target_name} disetujui sebagai Sub-PIC tambahan oleh ${user.name}.`,
+          existing.phase,
+          existing.status,
+          existing.progress,
+          existing.custom_stage || STAGE_LABEL_MAP[existing.stage] || existing.stage,
+          now
+        );
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${clientPlain}`,
+          action: 'member_approved',
+          user,
+          summary: `Menyetujui ${mem.target_name} sebagai Sub-PIC tambahan${note ? ` (${note})` : ''}.`,
+          now,
+        });
+      } else {
+        db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
+        recordAudit(db, {
+          entityType: 'project',
+          entityId: projectId,
+          entityLabel: `${existing.code} · ${clientPlain}`,
+          action: 'member_rejected',
+          user,
+          summary: `Menolak pengajuan ${mem.target_name} sebagai Sub-PIC tambahan${note ? ` (${note})` : ''}.`,
+          now,
+        });
+      }
+    });
+
+    if (mem.added_by) {
+      void notifyRequesterBackupDecision(db, {
+        kind: 'project',
+        code: existing.code,
+        targetLabel: clientPlain,
+        candidateName: mem.target_name,
+        requesterId: mem.added_by,
+        approved,
+        actorName: user.name,
+        note,
+      }).catch(() => {});
+    }
 
     sendJson(res, 200, getProjectDetail(db, projectId, user.id));
     return true;
@@ -858,7 +1041,9 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     if (!existing) throw new HttpError(404, 'Project tidak ditemukan.');
 
     const myRole = getProjectMemberRole(db, projectId, user.id);
-    const allowed = isLeaderOrAdmin(user) || existing.created_by === user.id || myRole === 'pic' || targetUserId === user.id;
+    const memberRow = db.prepare('SELECT added_by, approval_status FROM project_members WHERE project_id = ? AND user_id = ?').get(projectId, targetUserId);
+    const isOwnPending = Boolean(memberRow && memberRow.approval_status === 'pending' && memberRow.added_by === user.id);
+    const allowed = isLeaderOrAdmin(user) || existing.created_by === user.id || myRole === 'pic' || targetUserId === user.id || isOwnPending;
     if (!allowed) {
       throw new HttpError(403, 'Tidak memiliki izin menghapus anggota dari project ini.');
     }

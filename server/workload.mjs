@@ -101,6 +101,7 @@ export function computeTeamWorkload(db) {
   const memberAssignments = db.prepare(`
     SELECT pm.project_id, pm.user_id, pm.assignment_role
     FROM project_members pm
+    WHERE pm.approval_status = 'approved'
   `).all();
 
   const projectMemberMap = new Map();

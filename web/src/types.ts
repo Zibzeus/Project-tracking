@@ -99,6 +99,11 @@ export interface ProjectMember {
   email: string;
   userRole: UserRole;
   assignmentRole: AssignmentRole;
+  approvalStatus?: 'approved' | 'pending';
+  addedBy?: string | null;
+  addedByName?: string;
+  approvedByName?: string;
+  approvalNote?: string;
   createdAt: string;
 }
 
@@ -180,6 +185,7 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   members: ProjectMember[];
+  pendingMembers?: ProjectMember[];
   products: ProductRef[];
   myAssignmentRole: AssignmentRole | null;
   documentCount: number;
@@ -819,6 +825,31 @@ export interface PovAccessoryLink {
   notes: string;
 }
 
+export interface PovBackupPic {
+  userId: string;
+  name: string;
+  approvalStatus?: 'approved' | 'pending';
+  requestedBy?: string | null;
+  requestedByName?: string;
+  approvedByName?: string;
+  approvalNote?: string;
+  createdAt: string;
+}
+
+export interface BackupApprovalItem {
+  kind: 'project' | 'pov';
+  entityId: string;
+  entityCode: string;
+  entityLabel: string;
+  customerName: string;
+  userId: string;
+  userName: string;
+  requestedBy: string | null;
+  requestedByName: string;
+  reason: string;
+  createdAt: string;
+}
+
 export interface PovItem {
   id: string;
   code: string;
@@ -839,6 +870,8 @@ export interface PovItem {
   mainPicName: string | null;
   backupPicId: string | null;
   backupPicName: string | null;
+  backupPics?: PovBackupPic[];
+  pendingBackupPics?: PovBackupPic[];
   demoUnitId: string | null;
   demoUnitName: string | null;
   demoUnitSerial: string | null;

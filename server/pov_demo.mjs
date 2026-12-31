@@ -4,6 +4,7 @@ import { config } from './config.mjs';
 import { runInTransaction } from './db.mjs';
 import { decryptPii, encryptPii } from './pqc.mjs';
 import { HttpError, isValidDateString, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
+import { notifyLeaderBackupApproval, notifyRequesterBackupDecision } from './whatsapp.mjs';
 
 function decPovCustomer(row) {
   return row?.customer_name ? decryptPii(row.customer_name, `povs:customer:${row.id}`) : '';
@@ -30,13 +31,31 @@ const CRITERIA_STATUSES = ['in_progress', 'passed', 'failed', 'blocked'];
 const VAULT_TYPES = ['credential', 'license', 'ssh_cli', 'console_url', 'other'];
 const ACCESSORY_CATEGORIES = ['sfp', 'fiber_cable', 'copper_cable', 'tap_splitter', 'power_adapter', 'console_cable', 'other'];
 
-function canAccessPovVault(user, povRow) {
+function canAccessPovVault(user, povRow, approvedBackupIds = null) {
   if (!user || !povRow) return false;
   if (isLeaderOrAdmin(user)) return true;
-  return Boolean(
-    (povRow.main_pic_id && povRow.main_pic_id === user.id)
-    || (povRow.backup_pic_id && povRow.backup_pic_id === user.id)
-  );
+  if (povRow.main_pic_id && povRow.main_pic_id === user.id) return true;
+  if (povRow.backup_pic_id && povRow.backup_pic_id === user.id) return true;
+  if (approvedBackupIds && approvedBackupIds.has(user.id)) return true;
+  return false;
+}
+
+function canAccessPovVaultDb(db, user, povRow) {
+  if (canAccessPovVault(user, povRow)) return true;
+  if (!user || !povRow) return false;
+  const hit = db.prepare(`
+    SELECT 1 FROM pov_backup_pics WHERE pov_id = ? AND user_id = ? AND approval_status = 'approved'
+  `).get(povRow.id, user.id);
+  return Boolean(hit);
+}
+
+function syncPrimaryBackupColumn(db, povId) {
+  const first = db.prepare(`
+    SELECT user_id FROM pov_backup_pics
+    WHERE pov_id = ? AND approval_status = 'approved'
+    ORDER BY created_at ASC LIMIT 1
+  `).get(povId);
+  db.prepare('UPDATE povs SET backup_pic_id = ? WHERE id = ?').run(first ? first.user_id : null, povId);
 }
 
 function listPovVaultEntries(db, povId) {
@@ -293,6 +312,39 @@ function hydratePovs(db, rows, user = null) {
       notes: a.notes || '',
     });
   }
+  const backupRows = db.prepare(`
+    SELECT pb.*, u.name AS user_name, rq.name AS requested_by_name, ap.name AS approved_by_name
+    FROM pov_backup_pics pb
+    JOIN users u ON u.id = pb.user_id
+    LEFT JOIN users rq ON rq.id = pb.requested_by
+    LEFT JOIN users ap ON ap.id = pb.approved_by
+    WHERE pb.pov_id IN (${placeholders})
+    ORDER BY pb.created_at ASC
+  `).all(...ids);
+  const backupMap = new Map();
+  const pendingBackupMap = new Map();
+  const approvedBackupIdMap = new Map();
+  for (const b of backupRows) {
+    const entry = {
+      userId: b.user_id,
+      name: b.user_name,
+      approvalStatus: b.approval_status,
+      requestedBy: b.requested_by || null,
+      requestedByName: b.requested_by_name || '',
+      approvedByName: b.approved_by_name || '',
+      approvalNote: b.approval_note || '',
+      createdAt: b.created_at,
+    };
+    if (b.approval_status === 'pending') {
+      if (!pendingBackupMap.has(b.pov_id)) pendingBackupMap.set(b.pov_id, []);
+      pendingBackupMap.get(b.pov_id).push(entry);
+    } else {
+      if (!backupMap.has(b.pov_id)) backupMap.set(b.pov_id, []);
+      backupMap.get(b.pov_id).push(entry);
+      if (!approvedBackupIdMap.has(b.pov_id)) approvedBackupIdMap.set(b.pov_id, new Set());
+      approvedBackupIdMap.get(b.pov_id).add(b.user_id);
+    }
+  }
   const logMap = new Map();
   for (const l of logRows) {
     if (!logMap.has(l.pov_id)) logMap.set(l.pov_id, []);
@@ -326,49 +378,53 @@ function hydratePovs(db, rows, user = null) {
     let docsLinks = {};
     try { modules = JSON.parse(r.modules_json || '[]'); } catch { modules = []; }
     try { docsLinks = JSON.parse(r.docs_links_json || '{}'); } catch { docsLinks = {}; }
-    return {
-      id: r.id,
-      code: r.code,
-      projectId: r.project_id || null,
-      projectCode: r.project_code || null,
-      productId: r.product_id || null,
-      productName: r.product_name || null,
-      customerName: decPovCustomer(r),
-      partnerName: decPovPartner(r),
-      platform: r.platform || '',
-      modules: Array.isArray(modules) ? modules : [],
-      stage: r.stage,
-      customStage: r.custom_stage || '',
-      status: r.status,
-      leadBy: r.lead_by,
-      engagement: r.engagement,
-      mainPicId: r.main_pic_id || null,
-      mainPicName: r.main_pic_name || null,
-      backupPicId: r.backup_pic_id || null,
-      backupPicName: r.backup_pic_name || null,
-      demoUnitId: r.demo_unit_id || null,
-      demoUnitName: r.demo_unit_name || null,
-      demoUnitSerial: r.demo_unit_serial || null,
-      competition: r.competition || '',
-      licenseExpiry: r.license_expiry || null,
-      daysToExpiry: daysUntilDate(r.license_expiry),
-      resultNotes: r.result_notes || '',
-      architectureNotes: r.architecture_notes || '',
-      docsLinks: docsLinks && typeof docsLinks === 'object' ? docsLinks : {},
-      criteria,
-      criteriaSummary: {
-        passed: criteria.filter((c) => c.status === 'passed').length,
-        total: criteria.length,
-      },
-      logs: logMap.get(r.id) || [],
-      vaultCount: vaultCountMap.get(r.id) || 0,
-      canAccessVault: canAccessPovVault(user, r),
-      accessories: accMap.get(r.id) || [],
-      createdByName: r.created_by_name || '',
-      updatedByName: r.updated_by_name || r.created_by_name || '',
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    };
+      const backupPics = backupMap.get(r.id) || [];
+      const primaryBackup = backupPics[0] || null;
+      return {
+        id: r.id,
+        code: r.code,
+        projectId: r.project_id || null,
+        projectCode: r.project_code || null,
+        productId: r.product_id || null,
+        productName: r.product_name || null,
+        customerName: decPovCustomer(r),
+        partnerName: decPovPartner(r),
+        platform: r.platform || '',
+        modules: Array.isArray(modules) ? modules : [],
+        stage: r.stage,
+        customStage: r.custom_stage || '',
+        status: r.status,
+        leadBy: r.lead_by,
+        engagement: r.engagement,
+        mainPicId: r.main_pic_id || null,
+        mainPicName: r.main_pic_name || null,
+        backupPicId: primaryBackup ? primaryBackup.userId : (r.backup_pic_id || null),
+        backupPicName: primaryBackup ? primaryBackup.name : (r.backup_pic_name || null),
+        backupPics,
+        pendingBackupPics: pendingBackupMap.get(r.id) || [],
+        demoUnitId: r.demo_unit_id || null,
+        demoUnitName: r.demo_unit_name || null,
+        demoUnitSerial: r.demo_unit_serial || null,
+        competition: r.competition || '',
+        licenseExpiry: r.license_expiry || null,
+        daysToExpiry: daysUntilDate(r.license_expiry),
+        resultNotes: r.result_notes || '',
+        architectureNotes: r.architecture_notes || '',
+        docsLinks: docsLinks && typeof docsLinks === 'object' ? docsLinks : {},
+        criteria,
+        criteriaSummary: {
+          passed: criteria.filter((c) => c.status === 'passed').length,
+          total: criteria.length,
+        },
+        logs: logMap.get(r.id) || [],
+        vaultCount: vaultCountMap.get(r.id) || 0,
+        canAccessVault: canAccessPovVault(user, r, approvedBackupIdMap.get(r.id)),
+        accessories: accMap.get(r.id) || [],
+        createdByName: r.created_by_name || '',
+        updatedByName: r.updated_by_name || r.created_by_name || '',
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
   });
 }
 
@@ -732,6 +788,12 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
           insAcc.run(newId(), id, accId, qty, String(item?.notes || '').trim().slice(0, 240), user.id, now, now);
         }
       }
+      if (backupPicId && backupPicId !== mainPicId) {
+        db.prepare(`
+          INSERT OR IGNORE INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, created_at)
+          VALUES (?, ?, 'approved', ?, ?, ?, ?)
+        `).run(id, backupPicId, user.id, user.id, now, now);
+      }
       if (demoUnitId && status === 'active') {
         assignDemoUnit(db, demoUnitId, { code, project_id: projectId, customer_name: customerName, main_pic_id: mainPicId }, user.id, now);
       }
@@ -979,13 +1041,273 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     return true;
   }
 
+  if (req.method === 'GET' && pathname === '/api/approvals/backup-pic') {
+    const { user } = requireAuth(db, req);
+    const lead = isLeaderOrAdmin(user);
+    const projPending = db.prepare(`
+      SELECT pm.project_id, pm.user_id, pm.added_by, pm.approval_note, pm.created_at,
+             p.code, p.title, p.client_name,
+             u.name AS candidate_name,
+             rq.name AS requester_name
+      FROM project_members pm
+      JOIN projects p ON p.id = pm.project_id
+      JOIN users u ON u.id = pm.user_id
+      LEFT JOIN users rq ON rq.id = pm.added_by
+      WHERE pm.approval_status = 'pending'
+      ORDER BY pm.created_at DESC
+    `).all();
+    const povPending = db.prepare(`
+      SELECT pb.pov_id, pb.user_id, pb.requested_by, pb.approval_note, pb.created_at,
+             pv.code, pv.platform, pv.customer_name,
+             u.name AS candidate_name,
+             rq.name AS requester_name
+      FROM pov_backup_pics pb
+      JOIN povs pv ON pv.id = pb.pov_id
+      JOIN users u ON u.id = pb.user_id
+      LEFT JOIN users rq ON rq.id = pb.requested_by
+      WHERE pb.approval_status = 'pending'
+      ORDER BY pb.created_at DESC
+    `).all();
+
+    const items = [];
+    for (const r of projPending) {
+      if (!lead && r.added_by !== user.id && r.user_id !== user.id) continue;
+      items.push({
+        kind: 'project',
+        entityId: r.project_id,
+        entityCode: r.code,
+        entityLabel: r.title,
+        customerName: decryptPii(r.client_name, `projects:client:${r.project_id}`),
+        userId: r.user_id,
+        userName: r.candidate_name,
+        requestedBy: r.added_by || null,
+        requestedByName: r.requester_name || '',
+        reason: r.approval_note || '',
+        createdAt: r.created_at,
+      });
+    }
+    for (const r of povPending) {
+      if (!lead && r.requested_by !== user.id && r.user_id !== user.id) continue;
+      items.push({
+        kind: 'pov',
+        entityId: r.pov_id,
+        entityCode: r.code,
+        entityLabel: r.platform || 'PoV',
+        customerName: decPovCustomer({ id: r.pov_id, customer_name: r.customer_name }),
+        userId: r.user_id,
+        userName: r.candidate_name,
+        requestedBy: r.requested_by || null,
+        requestedByName: r.requester_name || '',
+        reason: r.approval_note || '',
+        createdAt: r.created_at,
+      });
+    }
+    items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    sendJson(res, 200, { items });
+    return true;
+  }
+
+  const povBackupAddMatch = pathname.match(/^\/api\/povs\/([^/]+)\/backups$/);
+  if (req.method === 'POST' && povBackupAddMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(povBackupAddMatch[1]);
+    const pov = db.prepare('SELECT * FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const body = await readJsonBody(req);
+    const targetUserId = String(body.userId || '').trim();
+    if (!targetUserId) throw new HttpError(400, 'Pilih anggota tim untuk Backup PIC.');
+    if (targetUserId === pov.main_pic_id) throw new HttpError(400, 'User tersebut sudah menjadi Main PIC pada PoV ini.');
+    const targetUser = db.prepare('SELECT id, name FROM users WHERE id = ? AND is_active = 1').get(targetUserId);
+    if (!targetUser) throw new HttpError(404, 'Anggota tim tidak ditemukan atau nonaktif.');
+
+    const approvedCount = Number(
+      db.prepare(`
+        SELECT COUNT(*) AS c FROM pov_backup_pics
+        WHERE pov_id = ? AND approval_status = 'approved' AND user_id != ?
+      `).get(povId, targetUserId)?.c || 0
+    );
+    const needsApproval = approvedCount >= 1 && !isLeaderOrAdmin(user);
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    const now = nowIso();
+    const customerPlain = decPovCustomer(pov);
+
+    runInTransaction(db, () => {
+      if (needsApproval) {
+        db.prepare(`
+          INSERT INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, approval_note, created_at)
+          VALUES (?, ?, 'pending', ?, NULL, NULL, ?, ?)
+          ON CONFLICT(pov_id, user_id) DO UPDATE SET
+            approval_status = 'pending',
+            requested_by = excluded.requested_by,
+            approved_by = NULL,
+            approved_at = NULL,
+            approval_note = excluded.approval_note,
+            created_at = excluded.created_at
+        `).run(povId, targetUserId, user.id, reason, now);
+        recordAudit(db, {
+          entityType: 'pov',
+          entityId: povId,
+          entityLabel: `${pov.code} · ${customerPlain}`,
+          action: 'backup_requested',
+          user,
+          summary: `Mengajukan ${targetUser.name} sebagai Backup PIC tambahan (menunggu approval Leader)${reason ? `: "${reason}"` : '.'}`,
+          now,
+        });
+      } else {
+        db.prepare(`
+          INSERT INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, approval_note, created_at)
+          VALUES (?, ?, 'approved', ?, ?, ?, '', ?)
+          ON CONFLICT(pov_id, user_id) DO UPDATE SET
+            approval_status = 'approved',
+            approved_by = excluded.approved_by,
+            approved_at = excluded.approved_at,
+            approval_note = ''
+        `).run(povId, targetUserId, user.id, user.id, now, now);
+        syncPrimaryBackupColumn(db, povId);
+        recordAudit(db, {
+          entityType: 'pov',
+          entityId: povId,
+          entityLabel: `${pov.code} · ${customerPlain}`,
+          action: 'backup_added',
+          user,
+          summary: `${targetUser.name} ditetapkan sebagai Backup PIC.`,
+          now,
+        });
+      }
+      db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+    });
+
+    if (needsApproval) {
+      void notifyLeaderBackupApproval(db, {
+        kind: 'pov',
+        code: pov.code,
+        targetLabel: customerPlain,
+        candidateName: targetUser.name,
+        requesterName: user.name,
+        reason,
+      }).catch(() => {});
+    }
+
+    sendJson(res, 200, { pov: getPovById(db, povId, user), pendingApproval: needsApproval });
+    return true;
+  }
+
+  const povBackupApproveMatch = pathname.match(/^\/api\/povs\/([^/]+)\/backups\/([^/]+)\/approve$/);
+  if (req.method === 'POST' && povBackupApproveMatch) {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const povId = decodeURIComponent(povBackupApproveMatch[1]);
+    const targetUserId = decodeURIComponent(povBackupApproveMatch[2]);
+    const pov = db.prepare('SELECT * FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const row = db.prepare(`
+      SELECT pb.*, u.name AS target_name
+      FROM pov_backup_pics pb
+      JOIN users u ON u.id = pb.user_id
+      WHERE pb.pov_id = ? AND pb.user_id = ? AND pb.approval_status = 'pending'
+    `).get(povId, targetUserId);
+    if (!row) throw new HttpError(404, 'Pengajuan Backup PIC pending tidak ditemukan.');
+
+    const body = await readJsonBody(req);
+    const decision = String(body.decision || '').trim();
+    if (decision !== 'approve' && decision !== 'reject') {
+      throw new HttpError(400, 'Keputusan harus approve atau reject.');
+    }
+    const note = String(body.note || '').trim().slice(0, 300);
+    const now = nowIso();
+    const customerPlain = decPovCustomer(pov);
+    const approved = decision === 'approve';
+
+    runInTransaction(db, () => {
+      if (approved) {
+        db.prepare(`
+          UPDATE pov_backup_pics
+          SET approval_status = 'approved', approved_by = ?, approved_at = ?, approval_note = ?
+          WHERE pov_id = ? AND user_id = ?
+        `).run(user.id, now, note || row.approval_note || '', povId, targetUserId);
+        syncPrimaryBackupColumn(db, povId);
+        recordAudit(db, {
+          entityType: 'pov',
+          entityId: povId,
+          entityLabel: `${pov.code} · ${customerPlain}`,
+          action: 'backup_approved',
+          user,
+          summary: `Menyetujui ${row.target_name} sebagai Backup PIC tambahan${note ? ` (${note})` : ''}.`,
+          now,
+        });
+      } else {
+        db.prepare('DELETE FROM pov_backup_pics WHERE pov_id = ? AND user_id = ?').run(povId, targetUserId);
+        recordAudit(db, {
+          entityType: 'pov',
+          entityId: povId,
+          entityLabel: `${pov.code} · ${customerPlain}`,
+          action: 'backup_rejected',
+          user,
+          summary: `Menolak pengajuan ${row.target_name} sebagai Backup PIC tambahan${note ? ` (${note})` : ''}.`,
+          now,
+        });
+      }
+      db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+    });
+
+    if (row.requested_by) {
+      void notifyRequesterBackupDecision(db, {
+        kind: 'pov',
+        code: pov.code,
+        targetLabel: customerPlain,
+        candidateName: row.target_name,
+        requesterId: row.requested_by,
+        approved,
+        actorName: user.name,
+        note,
+      }).catch(() => {});
+    }
+
+    sendJson(res, 200, { pov: getPovById(db, povId, user) });
+    return true;
+  }
+
+  const povBackupDelMatch = pathname.match(/^\/api\/povs\/([^/]+)\/backups\/([^/]+)$/);
+  if (req.method === 'DELETE' && povBackupDelMatch) {
+    const { user } = requireAuth(db, req);
+    const povId = decodeURIComponent(povBackupDelMatch[1]);
+    const targetUserId = decodeURIComponent(povBackupDelMatch[2]);
+    const pov = db.prepare('SELECT * FROM povs WHERE id = ?').get(povId);
+    if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
+    const row = db.prepare(`
+      SELECT pb.*, u.name AS target_name FROM pov_backup_pics pb
+      JOIN users u ON u.id = pb.user_id
+      WHERE pb.pov_id = ? AND pb.user_id = ?
+    `).get(povId, targetUserId);
+    if (!row) throw new HttpError(404, 'Backup PIC tidak ditemukan.');
+    const allowed = isLeaderOrAdmin(user) || pov.main_pic_id === user.id || row.requested_by === user.id || targetUserId === user.id;
+    if (!allowed) throw new HttpError(403, 'Tidak memiliki izin menghapus Backup PIC ini.');
+    const now = nowIso();
+    runInTransaction(db, () => {
+      db.prepare('DELETE FROM pov_backup_pics WHERE pov_id = ? AND user_id = ?').run(povId, targetUserId);
+      syncPrimaryBackupColumn(db, povId);
+      db.prepare('UPDATE povs SET updated_by = ?, updated_at = ? WHERE id = ?').run(user.id, now, povId);
+      recordAudit(db, {
+        entityType: 'pov',
+        entityId: povId,
+        entityLabel: `${pov.code} · ${decPovCustomer(pov)}`,
+        action: 'backup_removed',
+        user,
+        summary: `Menghapus/membatalkan Backup PIC "${row.target_name}".`,
+        now,
+      });
+    });
+    sendJson(res, 200, { pov: getPovById(db, povId, user) });
+    return true;
+  }
+
   const vaultBaseMatch = pathname.match(/^\/api\/povs\/([^/]+)\/vault$/);
   if (vaultBaseMatch) {
     const { user } = requireAuth(db, req);
     const povId = decodeURIComponent(vaultBaseMatch[1]);
     const pov = db.prepare('SELECT id, code, customer_name, main_pic_id, backup_pic_id FROM povs WHERE id = ?').get(povId);
     if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
-    if (!canAccessPovVault(user, pov)) {
+    if (!canAccessPovVaultDb(db, user, pov)) {
       throw new HttpError(403, 'Akses Vault ditolak. Hanya Main PIC, Backup PIC PoV ini, Leader Team, atau Administrator yang diizinkan.');
     }
 
@@ -1038,7 +1360,7 @@ export async function handlePovDemoRoutes(db, req, res, pathname) {
     const entryId = decodeURIComponent(vaultItemMatch[2]);
     const pov = db.prepare('SELECT id, code, customer_name, main_pic_id, backup_pic_id FROM povs WHERE id = ?').get(povId);
     if (!pov) throw new HttpError(404, 'PoV tidak ditemukan.');
-    if (!canAccessPovVault(user, pov)) {
+    if (!canAccessPovVaultDb(db, user, pov)) {
       throw new HttpError(403, 'Akses Vault ditolak. Hanya Main PIC, Backup PIC PoV ini, Leader Team, atau Administrator yang diizinkan.');
     }
     const existing = db.prepare('SELECT * FROM pov_vault_entries WHERE id = ? AND pov_id = ?').get(entryId, povId);

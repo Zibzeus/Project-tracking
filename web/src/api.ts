@@ -339,10 +339,16 @@ export const api = {
       method: 'DELETE',
     }),
 
-  assignMember: (projectId: string, payload: { userId: string; assignmentRole: AssignmentRole }) =>
-    request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/members`, {
+  assignMember: (projectId: string, payload: { userId: string; assignmentRole: AssignmentRole; reason?: string }) =>
+    request<ProjectDetail & { pendingApproval?: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/members`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  approveProjectMember: (projectId: string, userId: string, decision: 'approve' | 'reject', note?: string) =>
+    request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note: note || '' }),
     }),
 
   removeMember: (projectId: string, userId: string) =>
@@ -525,6 +531,20 @@ export const api = {
     request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/accessories`, { method: 'POST', body: JSON.stringify(payload) }),
   unlinkPovAccessory: (povId: string, linkId: string) =>
     request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/accessories/${encodeURIComponent(linkId)}`, { method: 'DELETE' }),
+  addPovBackup: (povId: string, userId: string, reason?: string) =>
+    request<{ pov: PovItem; pendingApproval?: boolean }>(`/api/povs/${encodeURIComponent(povId)}/backups`, {
+      method: 'POST',
+      body: JSON.stringify({ userId, reason: reason || '' }),
+    }),
+  approvePovBackup: (povId: string, userId: string, decision: 'approve' | 'reject', note?: string) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/backups/${encodeURIComponent(userId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note: note || '' }),
+    }),
+  removePovBackup: (povId: string, userId: string) =>
+    request<{ pov: PovItem }>(`/api/povs/${encodeURIComponent(povId)}/backups/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+  listBackupApprovals: (signal?: AbortSignal) =>
+    request<{ items: import('./types').BackupApprovalItem[] }>('/api/approvals/backup-pic', { signal }),
   listPovVault: (povId: string) =>
     request<{ entries: import('./types').PovVaultEntry[] }>(`/api/povs/${encodeURIComponent(povId)}/vault`),
   createPovVaultEntry: (povId: string, payload: Record<string, unknown>) =>

@@ -71,7 +71,7 @@ function collectProjectsContext(db, { kind, user, todayKey }) {
         SELECT p.*, pm.assignment_role
         FROM projects p
         JOIN project_members pm ON pm.project_id = p.id
-        WHERE pm.user_id = ? AND p.status NOT IN ('done', 'cancelled')
+        WHERE pm.user_id = ? AND pm.approval_status = 'approved' AND p.status NOT IN ('done', 'cancelled')
         ORDER BY p.priority = 'critical' DESC, p.status = 'blocked' DESC, COALESCE(p.target_date, '9999-12-31') ASC
       `).all(user.id)
     : db.prepare(`
@@ -86,7 +86,7 @@ function collectProjectsContext(db, { kind, user, todayKey }) {
       SELECT u.name, pm.assignment_role
       FROM project_members pm
       JOIN users u ON u.id = pm.user_id
-      WHERE pm.project_id = ?
+      WHERE pm.project_id = ? AND pm.approval_status = 'approved'
       ORDER BY pm.assignment_role = 'pic' DESC, u.name ASC
     `).all(row.id);
     const latestUpdate = db.prepare(`

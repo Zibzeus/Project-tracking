@@ -12,6 +12,7 @@ import {
   formatDateTimeWib,
   formatShortDate,
   isAdmin,
+  isLeaderOrAdmin,
   maskCustomerName,
   PRIORITIES,
   PRIORITY_LABELS,
@@ -111,6 +112,7 @@ export function ProjectWorkspaceView({
   // Members & handover
   const [memberUserId, setMemberUserId] = useState('');
   const [memberRole, setMemberRole] = useState<'pic' | 'sub_pic'>('sub_pic');
+  const [memberReason, setMemberReason] = useState('');
   const [handoverNote, setHandoverNote] = useState('');
   const [handoverPicId, setHandoverPicId] = useState('');
   const [showHandoverForm, setShowHandoverForm] = useState(false);
@@ -305,14 +307,41 @@ export function ProjectWorkspaceView({
     if (!detail || !targetUserId) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      const updated = await api.assignMember(detail.project.id, { userId: targetUserId, assignmentRole: role });
+      const updated = await api.assignMember(detail.project.id, {
+        userId: targetUserId,
+        assignmentRole: role,
+        reason: role === 'sub_pic' ? memberReason.trim() : undefined,
+      });
       setDetail(updated);
       setMemberUserId('');
-      setNotice('Tim PIC/Sub-PIC diperbarui.');
+      setMemberReason('');
+      setNotice(
+        updated.pendingApproval
+          ? 'Pengajuan Sub-PIC tambahan dikirim & menunggu approval Leader Team.'
+          : 'Tim PIC/Sub-PIC diperbarui.'
+      );
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menambahkan anggota tim.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveMember(targetUserId: string, decision: 'approve' | 'reject') {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.approveProjectMember(detail.project.id, targetUserId, decision);
+      setDetail(updated);
+      setNotice(decision === 'approve' ? 'Sub-PIC tambahan disetujui.' : 'Pengajuan Sub-PIC ditolak.');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memproses approval Sub-PIC.');
     } finally {
       setBusy(false);
     }
@@ -793,23 +822,61 @@ export function ProjectWorkspaceView({
                 </span>
               ))}
             </div>
-            {canEdit ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <select className="select" style={{ maxWidth: 260 }} value={memberUserId} onChange={(e) => setMemberUserId(e.target.value)}>
-                  <option value="">Tambah anggota secara manual...</option>
-                  {users.filter((u) => u.isActive).map((u) => (
-                    <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
-                  ))}
-                </select>
-                <select className="select" style={{ width: 120 }} value={memberRole} onChange={(e) => setMemberRole(e.target.value as 'pic' | 'sub_pic')}>
-                  <option value="sub_pic">Sub-PIC</option>
-                  <option value="pic">PIC</option>
-                </select>
-                <button type="button" className="btn btn-sm" disabled={!memberUserId || busy} onClick={() => void handleAssignMember(memberUserId, memberRole)}>
-                  Tambahkan
-                </button>
+            {(p.pendingMembers || []).length > 0 ? (
+              <div className="list-stack" style={{ marginBottom: 10 }}>
+                {(p.pendingMembers || []).map((pm) => (
+                  <div key={pm.userId} className="list-row" style={{ padding: '7px 10px', flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ flex: 1, minWidth: 180 }}>
+                      <strong>{pm.name}</strong>{' '}
+                      <span className="badge badge-warn">Menunggu Approval Leader</span>
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        Sub-PIC tambahan · diajukan oleh {pm.addedByName || 'Member'}
+                        {pm.approvalNote ? ` · "${pm.approvalNote}"` : ''}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {isLeaderOrAdmin(user) ? (
+                        <>
+                          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleApproveMember(pm.userId, 'approve')}>Setujui</button>
+                          <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleApproveMember(pm.userId, 'reject')}>Tolak</button>
+                        </>
+                      ) : (pm.addedBy === user.id || pm.userId === user.id) ? (
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleRemoveMember(pm.userId)}>Batalkan</button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : null}
+            {canEdit ? (() => {
+              const needsSubPicApproval = memberRole === 'sub_pic' && subPicNames.length >= 1 && !isLeaderOrAdmin(user);
+              return (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <select className="select" style={{ maxWidth: 260 }} value={memberUserId} onChange={(e) => setMemberUserId(e.target.value)}>
+                    <option value="">Tambah anggota secara manual...</option>
+                    {users.filter((u) => u.isActive).map((u) => (
+                      <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
+                    ))}
+                  </select>
+                  <select className="select" style={{ width: 120 }} value={memberRole} onChange={(e) => setMemberRole(e.target.value as 'pic' | 'sub_pic')}>
+                    <option value="sub_pic">Sub-PIC</option>
+                    <option value="pic">PIC</option>
+                  </select>
+                  {needsSubPicApproval ? (
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={memberReason}
+                      onChange={(e) => setMemberReason(e.target.value)}
+                      placeholder="Alasan butuh Sub-PIC tambahan (wajib approval Leader)"
+                    />
+                  ) : null}
+                  <button type="button" className="btn btn-sm" disabled={!memberUserId || busy} onClick={() => void handleAssignMember(memberUserId, memberRole)}>
+                    {needsSubPicApproval ? 'Ajukan Sub-PIC (Approval Leader)' : 'Tambahkan'}
+                  </button>
+                </div>
+              );
+            })() : null}
           </div>
 
           <form className="card form-stack" onSubmit={handleSaveOverview}>

@@ -408,11 +408,24 @@ CREATE TABLE IF NOT EXISTS pov_accessories (
   UNIQUE(pov_id, accessory_id)
 );
 
+CREATE TABLE IF NOT EXISTS pov_backup_pics (
+  pov_id TEXT NOT NULL REFERENCES povs(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('approved','pending')),
+  requested_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  approved_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  approved_at TEXT,
+  approval_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (pov_id, user_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
 CREATE INDEX IF NOT EXISTS idx_pov_vault_pov ON pov_vault_entries(pov_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_pov_accessories_pov ON pov_accessories(pov_id);
 CREATE INDEX IF NOT EXISTS idx_pov_accessories_acc ON pov_accessories(accessory_id);
+CREATE INDEX IF NOT EXISTS idx_pov_backup_pics_status ON pov_backup_pics(approval_status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_product_modules_product ON product_modules(product_id, sort_order, name);
@@ -487,6 +500,16 @@ function runMigrations(db) {
   ensureColumn(db, 'users', 'email_hash', 'TEXT');
   ensureColumn(db, 'users', 'whatsapp_phone', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'team_requests', 'wa_urgent_notified_date', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'project_members', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'");
+  ensureColumn(db, 'project_members', 'approved_by', 'TEXT');
+  ensureColumn(db, 'project_members', 'approved_at', 'TEXT');
+  ensureColumn(db, 'project_members', 'approval_note', "TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    INSERT OR IGNORE INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, created_at)
+    SELECT id, backup_pic_id, 'approved', created_by, created_by, created_at, created_at
+    FROM povs
+    WHERE backup_pic_id IS NOT NULL AND backup_pic_id != '';
+  `);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash ON users(email_hash);');
 
   const usersDdl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql || '';

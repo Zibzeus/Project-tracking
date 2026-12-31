@@ -1119,6 +1119,95 @@ try {
   assert.ok(rawVaultRow.notes.startsWith('pqc1:'), 'vault notes must be PQC encrypted');
   assert.equal(Number(leakedAudit), 0, 'Audit logs must never leak vault secrets');
 
+  // Multi-Backup PIC (PoV) & Multi-Sub-PIC (Project) with Leader approval
+  const extraSeRes = await apiJson('/api/users', {
+    method: 'POST',
+    token: managerToken,
+    body: { name: 'Extra Backup SE', email: 'extra.backup@test.local', password: 'Password123!', role: 'hybrid_se' },
+  });
+  assert.equal(extraSeRes.status, 201);
+  const extraSeId = extraSeRes.data.user.id;
+  const extraSeLogin = await apiJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'extra.backup@test.local', password: 'Password123!' },
+  });
+  const extraSeToken = extraSeLogin.data.token;
+
+  // PoV: rina (Main PIC) already has bima as 1st approved Backup PIC -> adding extraSe must be PENDING
+  const addPovBk2 = await apiJson(`/api/povs/${vaultPovId}/backups`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { userId: extraSeId, reason: 'Support malam libur' },
+  });
+  assert.equal(addPovBk2.status, 200);
+  assert.equal(addPovBk2.data.pendingApproval, true);
+  assert.equal(addPovBk2.data.pov.pendingBackupPics.length, 1);
+
+  // Pending Backup PIC must NOT have Vault access yet
+  const pendingVaultTry = await apiJson(`/api/povs/${vaultPovId}/vault`, { method: 'GET', token: extraSeToken });
+  assert.equal(pendingVaultTry.status, 403, 'Pending Backup PIC must not access PoV Vault');
+
+  // Project: projectId already has bima as 1st approved Sub-PIC -> adding extraSe by rina must be PENDING
+  const addProjSub2 = await apiJson(`/api/projects/${projectId}/members`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { userId: extraSeId, assignmentRole: 'sub_pic', reason: 'Butuh bantu UAT' },
+  });
+  assert.equal(addProjSub2.status, 200);
+  assert.equal(addProjSub2.data.pendingApproval, true);
+
+  // Pending Sub-PIC must NOT count in Workload yet
+  const wlPending = await apiJson('/api/workload', { token: leaderToken });
+  const extraWlBefore = wlPending.data.members.find((m) => m.userId === extraSeId);
+  assert.equal(extraWlBefore.totalLoad, 0, 'Pending Sub-PIC must not affect workload');
+
+  // Unified pending approvals queue returns both items for Leader
+  const queueRes = await apiJson('/api/approvals/backup-pic', { token: leaderToken });
+  assert.equal(queueRes.status, 200);
+  assert.ok(queueRes.data.items.some((i) => i.kind === 'pov' && i.entityId === vaultPovId && i.userId === extraSeId));
+  assert.ok(queueRes.data.items.some((i) => i.kind === 'project' && i.entityId === projectId && i.userId === extraSeId));
+
+  // Regular SE cannot approve
+  const denyApprove = await apiJson(`/api/povs/${vaultPovId}/backups/${extraSeId}/approve`, {
+    method: 'POST',
+    token: rinaToken,
+    body: { decision: 'approve' },
+  });
+  assert.equal(denyApprove.status, 403, 'Only Leader/Admin may approve extra Backup PIC');
+
+  // Leader approves both -> Vault unlocked (200) & Workload counts 0.5x!
+  const approvePovBk = await apiJson(`/api/povs/${vaultPovId}/backups/${extraSeId}/approve`, {
+    method: 'POST',
+    token: leaderToken,
+    body: { decision: 'approve', note: 'Disetujui untuk support akhir tahun' },
+  });
+  assert.equal(approvePovBk.status, 200);
+  const approvedVaultTry = await apiJson(`/api/povs/${vaultPovId}/vault`, { method: 'GET', token: extraSeToken });
+  assert.equal(approvedVaultTry.status, 200, 'Approved Backup PIC must gain PoV Vault access');
+
+  const approveProjSub = await apiJson(`/api/projects/${projectId}/members/${extraSeId}/approve`, {
+    method: 'POST',
+    token: leaderToken,
+    body: { decision: 'approve', note: 'Gas bantu UAT' },
+  });
+  assert.equal(approveProjSub.status, 200, `approveProjSub failed: ${JSON.stringify(approveProjSub.data)}`);
+  const wlApproved = await apiJson('/api/workload', { token: leaderToken });
+  const extraWlAfter = wlApproved.data.members.find((m) => m.userId === extraSeId);
+  assert.ok(extraWlAfter.totalLoad > 0, 'Approved Sub-PIC must count in workload');
+
+  // Leader adding extra Backup PIC directly is auto-approved (no pending queue)
+  const directLeaderAdd = await apiJson(`/api/povs/${vaultPovId}/backups`, {
+    method: 'POST',
+    token: leaderToken,
+    body: { userId: otherSeUser.data.user.id },
+  });
+  assert.equal(directLeaderAdd.status, 200);
+  assert.equal(directLeaderAdd.data.pendingApproval, false);
+
+  const queueAfter = await apiJson('/api/approvals/backup-pic', { token: leaderToken });
+  assert.equal(queueAfter.data.items.length, 0, 'Approval queue must be clear after decisions');
+  pass('Multi-Backup PIC (PoV) & Multi-Sub-PIC (Project) Leader approval, Vault gate & Workload weight verified');
+
   // Close PoV -> accessory stock automatically returns to 5 available
   const closeVaultPov = await apiJson(`/api/povs/${vaultPovId}`, {
     method: 'PATCH',

@@ -330,7 +330,7 @@ export async function handleTeamRoutes(db, req, res, pathname) {
         SUM(CASE WHEN p.status IN ('planned','in_progress','blocked','on_hold') AND pm.assignment_role = 'sub_pic' THEN 1 ELSE 0 END) AS sub_pic_active_count,
         SUM(CASE WHEN p.status = 'blocked' THEN 1 ELSE 0 END) AS blocked_count
       FROM users u
-      LEFT JOIN project_members pm ON pm.user_id = u.id
+      LEFT JOIN project_members pm ON pm.user_id = u.id AND pm.approval_status = 'approved'
       LEFT JOIN projects p ON p.id = pm.project_id
       GROUP BY u.id
       ORDER BY u.is_active DESC,

@@ -1,7 +1,9 @@
 import { type FormEvent, useMemo, useState } from 'react';
 import { api } from '../api';
 import {
+  type BackupApprovalItem,
   computeQuadrantClient,
+  formatDateTimeWib,
   formatShortDate,
   isAdmin,
   isLeaderOrAdmin,
@@ -27,6 +29,7 @@ interface RequestsMatrixViewProps {
   projects: Project[];
   products: ProductItem[];
   requestsData: RequestsResponse | null;
+  backupApprovals: BackupApprovalItem[];
   onRefresh: () => void;
   onOpenProject: (projectId: string) => void;
 }
@@ -49,9 +52,11 @@ export function RequestsMatrixView({
   projects,
   products,
   requestsData,
+  backupApprovals,
   onRefresh,
   onOpenProject,
 }: RequestsMatrixViewProps) {
+  const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
   const [scope, setScope] = useState<'all' | 'mine'>('all');
   const [statusFilter, setStatusFilter] = useState<'active' | 'closed' | 'all'>('active');
   const [viewMode, setViewMode] = useState<'matrix' | 'table'>('matrix');
@@ -184,6 +189,36 @@ export function RequestsMatrixView({
     }
   }
 
+  async function handleApprovalDecision(item: BackupApprovalItem, decision: 'approve' | 'reject') {
+    const key = `${item.kind}-${item.entityId}-${item.userId}`;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const note = (approvalNotes[key] || '').trim();
+      if (item.kind === 'project') {
+        await api.approveProjectMember(item.entityId, item.userId, decision, note);
+      } else {
+        await api.approvePovBackup(item.entityId, item.userId, decision, note);
+      }
+      setApprovalNotes((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setNotice(
+        decision === 'approve'
+          ? `${item.userName} disetujui sebagai ${item.kind === 'pov' ? 'Backup PIC' : 'Sub-PIC'} tambahan pada ${item.entityCode}.`
+          : `Pengajuan ${item.userName} pada ${item.entityCode} ditolak.`
+      );
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memproses keputusan approval.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const summary = requestsData?.summary;
 
   return (
@@ -203,6 +238,54 @@ export function RequestsMatrixView({
 
       {error ? <div className="banner banner-error" role="alert">{error}</div> : null}
       {notice ? <div className="banner banner-ok">{notice}</div> : null}
+
+      {backupApprovals.length > 0 ? (
+        <div className="card form-stack" style={{ marginBottom: 14, borderLeft: '3px solid var(--amber)' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <strong>Approval Backup / Sub-PIC Tambahan ({backupApprovals.length})</strong>
+            <span className="badge badge-warn">Menunggu Keputusan Leader</span>
+          </div>
+          <div className="list-stack">
+            {backupApprovals.map((ap) => {
+              const key = `${ap.kind}-${ap.entityId}-${ap.userId}`;
+              return (
+                <div key={key} className="list-row" style={{ flexWrap: 'wrap', gap: 8, padding: '9px 12px' }}>
+                  <div style={{ flex: 1, minWidth: 220 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      <span className="badge badge-blue">{ap.kind === 'pov' ? 'PoV Backup PIC' : 'Project Sub-PIC'}</span>
+                      <span className="mono" style={{ fontSize: 12 }}>{ap.entityCode}</span>
+                      <strong>{ap.userName}</strong>
+                    </div>
+                    <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                      {ap.customerName} — {ap.entityLabel} · Diajukan oleh {ap.requestedByName || 'Member'} · {formatDateTimeWib(ap.createdAt)}
+                      {ap.reason ? <> · Alasan: <em>"{ap.reason}"</em></> : null}
+                    </div>
+                  </div>
+                  {isLead ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      <input
+                        className="input"
+                        style={{ width: 170 }}
+                        placeholder="Catatan Leader (opsional)"
+                        value={approvalNotes[key] || ''}
+                        onChange={(e) => setApprovalNotes((prev) => ({ ...prev, [key]: e.target.value }))}
+                      />
+                      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleApprovalDecision(ap, 'approve')}>
+                        Setujui
+                      </button>
+                      <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleApprovalDecision(ap, 'reject')}>
+                        Tolak
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="badge badge-warn">Menunggu Approval</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       <div className="kpi-row">
         <div className="kpi">

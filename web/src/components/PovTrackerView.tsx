@@ -9,6 +9,7 @@ import {
   formatShortDate,
   type InventoryAccessory,
   isAdmin,
+  isLeaderOrAdmin,
   maskCustomerName,
   POV_STAGE_LABELS,
   POV_STAGES,
@@ -90,6 +91,10 @@ export function PovTrackerView({
   const [linkAccId, setLinkAccId] = useState('');
   const [linkAccQty, setLinkAccQty] = useState('1');
   const [linkAccNotes, setLinkAccNotes] = useState('');
+
+  // Multi Backup PIC state
+  const [newBackupUserId, setNewBackupUserId] = useState('');
+  const [newBackupReason, setNewBackupReason] = useState('');
 
   // PoV Vault state
   const [vaultEntries, setVaultEntries] = useState<PovVaultEntry[]>([]);
@@ -377,6 +382,61 @@ export function PovTrackerView({
     }
   }
 
+  async function handleAddBackupPic(event: FormEvent) {
+    event.preventDefault();
+    if (!activePov || !newBackupUserId) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.addPovBackup(activePov.id, newBackupUserId, newBackupReason.trim());
+      setNewBackupUserId('');
+      setNewBackupReason('');
+      setNotice(
+        res.pendingApproval
+          ? 'Pengajuan Backup PIC tambahan dikirim & menunggu approval Leader Team.'
+          : 'Backup PIC berhasil ditambahkan.'
+      );
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menambah Backup PIC.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveBackupPic(targetUserId: string, decision: 'approve' | 'reject') {
+    if (!activePov) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.approvePovBackup(activePov.id, targetUserId, decision);
+      setNotice(decision === 'approve' ? 'Backup PIC tambahan disetujui & kini memiliki akses Vault.' : 'Pengajuan Backup PIC ditolak.');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memproses approval Backup PIC.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveBackupPic(targetUserId: string) {
+    if (!activePov) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.removePovBackup(activePov.id, targetUserId);
+      setNotice('Backup PIC dihapus / dibatalkan.');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus Backup PIC.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAddCriterion(event: FormEvent) {
     event.preventDefault();
     if (!activePov || !newCriterion.trim()) return;
@@ -503,7 +563,17 @@ export function PovTrackerView({
                   </td>
                   <td data-label="PIC / Lead">
                     <div>{pv.mainPicName || '—'}</div>
-                    <div className="muted" style={{ fontSize: 11.5 }}>Lead: {pv.leadBy}</div>
+                    {(pv.backupPics || []).length > 0 ? (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        Backup: {(pv.backupPics || []).map((b) => b.name).join(', ')}
+                      </div>
+                    ) : null}
+                    {(pv.pendingBackupPics || []).length > 0 ? (
+                      <span className="badge badge-warn" style={{ marginTop: 2 }}>
+                        +{(pv.pendingBackupPics || []).length} pending approval
+                      </span>
+                    ) : null}
+                    <div className="muted" style={{ fontSize: 11 }}>Lead: {pv.leadBy}</div>
                   </td>
                   <td data-label="Stage">
                     <select className="select select-inline" value={pv.stage} disabled={busy} onChange={(e) => void handlePatch(pv.id, { stage: e.target.value })}>
@@ -771,6 +841,76 @@ export function PovTrackerView({
                       ))}
                     </select>
                   </label>
+                </div>
+
+                <div className="card form-stack" style={{ padding: 12 }}>
+                  <strong>Tim PIC &amp; Backup PIC PoV</strong>
+                  <div className="chip-list">
+                    <span className="member-pill">
+                      <strong>{activePov.mainPicName || '—'}</strong>
+                      <span className="muted">(Main PIC)</span>
+                    </span>
+                    {(activePov.backupPics || []).map((b) => (
+                      <span key={b.userId} className="member-pill">
+                        <strong>{b.name}</strong>
+                        <span className="muted">(Backup PIC)</span>
+                        {(isLeaderOrAdmin(user) || activePov.mainPicId === user.id || b.userId === user.id) ? (
+                          <button type="button" aria-label={`Hapus Backup PIC ${b.name}`} onClick={() => void handleRemoveBackupPic(b.userId)}>×</button>
+                        ) : null}
+                      </span>
+                    ))}
+                  </div>
+                  {(activePov.pendingBackupPics || []).length > 0 ? (
+                    <div className="list-stack">
+                      {(activePov.pendingBackupPics || []).map((pb) => (
+                        <div key={pb.userId} className="list-row" style={{ padding: '7px 10px', flexWrap: 'wrap', gap: 6 }}>
+                          <div style={{ flex: 1, minWidth: 180 }}>
+                            <strong>{pb.name}</strong>{' '}
+                            <span className="badge badge-warn">Menunggu Approval Leader</span>
+                            <div className="muted" style={{ fontSize: 11.5 }}>
+                              Diajukan oleh {pb.requestedByName || 'Member'}
+                              {pb.approvalNote ? ` · "${pb.approvalNote}"` : ''}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            {isLeaderOrAdmin(user) ? (
+                              <>
+                                <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleApproveBackupPic(pb.userId, 'approve')}>Setujui</button>
+                                <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleApproveBackupPic(pb.userId, 'reject')}>Tolak</button>
+                              </>
+                            ) : (pb.requestedBy === user.id || pb.userId === user.id) ? (
+                              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleRemoveBackupPic(pb.userId)}>Batalkan</button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {(() => {
+                    const needsBackupApproval = (activePov.backupPics || []).length >= 1 && !isLeaderOrAdmin(user);
+                    return (
+                      <form style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }} onSubmit={handleAddBackupPic}>
+                        <select className="select" style={{ flex: 1, minWidth: 180 }} value={newBackupUserId} onChange={(e) => setNewBackupUserId(e.target.value)} required>
+                          <option value="">Tambah Backup PIC...</option>
+                          {users.filter((u) => u.isActive && u.id !== activePov.mainPicId && !(activePov.backupPics || []).some((b) => b.userId === u.id)).map((u) => (
+                            <option key={u.id} value={u.id}>{u.name}</option>
+                          ))}
+                        </select>
+                        {needsBackupApproval ? (
+                          <input
+                            className="input"
+                            style={{ flex: 1, minWidth: 180 }}
+                            value={newBackupReason}
+                            onChange={(e) => setNewBackupReason(e.target.value)}
+                            placeholder="Alasan butuh Backup PIC ke-2 dst."
+                          />
+                        ) : null}
+                        <button type="submit" className="btn btn-sm" disabled={busy || !newBackupUserId}>
+                          {needsBackupApproval ? 'Ajukan Backup (Approval Leader)' : 'Tambah Backup PIC'}
+                        </button>
+                      </form>
+                    );
+                  })()}
                 </div>
 
                 <div className="card form-stack" style={{ padding: 12 }}>

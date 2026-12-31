@@ -435,6 +435,20 @@ for (const v of demoVaults) {
   );
 }
 
+// 7c. Demo multi-backup PICs + 1 pending approval on PoV & 1 pending Sub-PIC on Project
+db.prepare(`
+  INSERT OR IGNORE INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, approval_note, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`).run('pov-01', 'u-dina', 'approved', 'u-rina', 'u-najib', isoDaysAgo(11), '', isoDaysAgo(11));
+db.prepare(`
+  INSERT OR IGNORE INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, approval_note, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`).run('pov-01', 'u-bima', 'pending', 'u-rina', null, null, 'Butuh backup tambahan untuk monitoring malam libur akhir tahun.', isoDaysAgo(1));
+db.prepare(`
+  INSERT OR IGNORE INTO project_members (project_id, user_id, assignment_role, added_by, approval_status, approved_by, approved_at, approval_note, created_at)
+  VALUES (?, ?, 'sub_pic', ?, 'pending', null, null, ?, ?)
+`).run('prj-01', 'u-bima', 'u-rina', 'Bantu troubleshooting jaringan sisi DC DRC.', isoDaysAgo(1));
+
 // 8. BOM & VM Sizing Quotes (4 quotes including v1 & v2 Primary)
 const insQuote = db.prepare(`
   INSERT INTO sizing_quotes (id, code, project_id, product_id, title, quote_type, version_num, is_primary, bom_items_json, vm_specs_json, notes, created_by, updated_by, created_at, updated_at)

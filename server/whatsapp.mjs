@@ -384,3 +384,61 @@ export async function listWahaGroups(settings) {
   const groups = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'id'));
   return { groups };
 }
+
+export async function notifyLeaderBackupApproval(db, { kind, code, targetLabel, candidateName, requesterName, reason = '' }) {
+  const settings = getSettingMap(db);
+  if (settings.wa_enabled !== '1' || settings.wa_notify_requests !== '1') return [];
+  const targets = getLeaderPhones(db, settings);
+  if (!targets.length) return [];
+
+  const roleLabel = kind === 'pov' ? 'Backup PIC PoV' : 'Sub-PIC Project';
+  const lines = [
+    `*APPROVAL ${roleLabel.toUpperCase()} TAMBAHAN*`,
+    '',
+    `Kode: ${code} (${targetLabel})`,
+    `Kandidat: ${candidateName}`,
+    `Diajukan oleh: ${requesterName}`,
+    reason ? `Alasan: ${reason}` : '',
+    '',
+    'Silakan Approve / Tolak 1 klik di Virtus SE Hub (Request Matrix atau detail Project/PoV).',
+  ].filter((l) => l !== '');
+
+  const text = lines.join('\n');
+  const results = [];
+  for (const target of targets) {
+    results.push(
+      await sendWhatsAppMessage(db, settings, {
+        target,
+        text,
+        contextLabel: `Approval ${roleLabel} ${code}`,
+      })
+    );
+  }
+  return results;
+}
+
+export async function notifyRequesterBackupDecision(db, { kind, code, targetLabel, candidateName, requesterId, approved, actorName, note = '' }) {
+  const settings = getSettingMap(db);
+  if (settings.wa_enabled !== '1' || settings.wa_notify_requests !== '1') return null;
+  const target = getUserPhone(db, requesterId);
+  if (!target) return { ok: false, skipped: true, reason: 'Pengaju belum mengisi nomor WhatsApp.' };
+
+  const roleLabel = kind === 'pov' ? 'Backup PIC PoV' : 'Sub-PIC Project';
+  const statusText = approved ? 'DISETUJUI' : 'DITOLAK';
+  const lines = [
+    `*KEPUTUSAN APPROVAL ${roleLabel.toUpperCase()} — ${statusText}*`,
+    '',
+    `Kode: ${code} (${targetLabel})`,
+    `Kandidat: ${candidateName}`,
+    `Diputuskan oleh: ${actorName}`,
+    note ? `Catatan Leader: ${note}` : '',
+    '',
+    '_Virtus SE Hub · Approval Backup PIC_',
+  ].filter((l) => l !== '');
+
+  return sendWhatsAppMessage(db, settings, {
+    target,
+    text: lines.join('\n'),
+    contextLabel: `Keputusan ${roleLabel} ${code}`,
+  });
+}

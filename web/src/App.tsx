@@ -46,6 +46,7 @@ import { TeamView } from './components/TeamView';
 import { WorkloadView } from './components/WorkloadView';
 import {
   type AccessoriesResponse,
+  type BackupApprovalItem,
   type DemoUnitsResponse,
   isLeaderOrAdmin,
   maskCustomerName,
@@ -97,6 +98,7 @@ export default function App() {
   const [povs, setPovs] = useState<PovItem[]>([]);
   const [demoUnits, setDemoUnits] = useState<DemoUnitsResponse | null>(null);
   const [accessoriesData, setAccessoriesData] = useState<AccessoriesResponse | null>(null);
+  const [backupApprovals, setBackupApprovals] = useState<BackupApprovalItem[]>([]);
   const [sizingQuotes, setSizingQuotes] = useState<SizingQuote[]>([]);
   const [sizingModules, setSizingModules] = useState<ProductModule[]>([]);
   const [showcaseItems, setShowcaseItems] = useState<ShowcaseItem[]>([]);
@@ -155,6 +157,7 @@ export default function App() {
       api.listSizingModules(signal),
       api.listShowcase(signal),
       api.listSyncMeetings(signal),
+      api.listBackupApprovals(signal),
     ]);
     if (results[0].status === 'fulfilled') setProjects(results[0].value.projects);
     if (results[1].status === 'fulfilled') setUsers(results[1].value.users);
@@ -168,6 +171,7 @@ export default function App() {
     if (results[9].status === 'fulfilled') setSizingModules(results[9].value.modules);
     if (results[10].status === 'fulfilled') setShowcaseItems(results[10].value.items);
     if (results[11].status === 'fulfilled') setSyncMeetings(results[11].value.meetings);
+    if (results[12].status === 'fulfilled') setBackupApprovals(results[12].value.items);
   }, []);
 
   useEffect(() => {
@@ -214,6 +218,20 @@ export default function App() {
           action: () => {
             setAlertsOpen(false);
             setSelectedProjectId(p.id);
+          },
+        });
+      }
+    }
+    if (auth.kind === 'ready' && isLeaderOrAdmin(auth.user)) {
+      for (const ap of backupApprovals) {
+        list.push({
+          key: `bk-${ap.kind}-${ap.entityId}-${ap.userId}`,
+          title: `Approval ${ap.kind === 'pov' ? 'Backup PIC' : 'Sub-PIC'}: ${ap.userName}`,
+          detail: `${ap.entityCode} · ${maskCustomerName(ap.customerName, privacyMask)} (oleh ${ap.requestedByName || 'Member'})`,
+          kind: 'stale',
+          action: () => {
+            setAlertsOpen(false);
+            setPage('requests');
           },
         });
       }
@@ -719,6 +737,7 @@ export default function App() {
               projects={projects}
               products={products}
               requestsData={requestsData}
+              backupApprovals={backupApprovals}
               onOpenProject={(id) => setSelectedProjectId(id)}
               onRefresh={() => void refreshAll()}
             />

@@ -1286,7 +1286,16 @@ try {
   const pmFilterRes = await apiJson(`/api/projects?pmId=${encodeURIComponent(pmId)}`, { token: rinaToken });
   assert.equal(pmFilterRes.status, 200);
   assert.equal(pmFilterRes.data.projects.length, 1);
-  pass('PM & Principal contacts (RBAC, PQC, multi-principal project link & PM filter) verified');
+
+  // Hard-guard: PM/Principal contact phone must be excluded from automated WhatsApp
+  const waExcludedTry = await apiJson('/api/settings/test-whatsapp', {
+    method: 'POST',
+    token: leaderToken,
+    body: { target: '081233334444' },
+  });
+  assert.equal(waExcludedTry.status, 502, 'PM/Principal phone must be blocked from automated WhatsApp');
+  assert.ok(String(waExcludedTry.data.error || '').includes('di-exclude'));
+  pass('PM & Principal contacts (RBAC, PQC, multi-principal link, PM filter & WA exclusion) verified');
 
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {

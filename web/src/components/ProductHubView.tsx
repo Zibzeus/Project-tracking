@@ -424,6 +424,9 @@ export function ProductHubView({
         </>
       ) : (
         <>
+          <div className="card" style={{ marginBottom: 12, padding: '10px 14px', fontSize: 12.5, borderLeft: '3px solid var(--border-strong, var(--accent))' }}>
+            <strong>Direktori kontak saja</strong> · PM &amp; Principal di-exclude penuh dari seluruh notifikasi WhatsApp otomatis (Daily Advisor, Monday Take Notes, Request Matrix, &amp; Approval).
+          </div>
           <div className="toolbar">
             <input
               type="search"
@@ -537,7 +540,7 @@ export function ProductHubView({
                 <input className="input" type="email" value={cEmail} onChange={(e) => setCEmail(e.target.value)} placeholder="nama@perusahaan.com" />
               </label>
               <label className="field">
-                <span className="field-label">No. HP / WhatsApp (opsional, PQC)</span>
+                <span className="field-label">No. HP / Kontak (opsional, PQC — tidak dikirimi WA otomatis)</span>
                 <input className="input mono" value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="0812..." />
               </label>
             </div>

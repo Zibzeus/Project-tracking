@@ -47,7 +47,26 @@ function getUserPhone(db, userId) {
   return normalizeWaTarget(decryptPii(row.whatsapp_phone, `users:wa:${row.id}`));
 }
 
-export async function sendWhatsAppMessage(db, settings, { target, text, actor = null, contextLabel = 'Notifikasi WhatsApp' }) {
+function isExcludedStakeholderPhone(db, normTarget) {
+  if (!normTarget || normTarget.includes('@g.us')) return false;
+  const targetDigits = normTarget.replace(/@.*/, '');
+  if (!targetDigits) return false;
+
+  const userRows = db.prepare("SELECT id, whatsapp_phone FROM users WHERE is_active = 1 AND whatsapp_phone != ''").all();
+  for (const u of userRows) {
+    const plain = decryptPii(u.whatsapp_phone, `users:wa:${u.id}`);
+    if (normalizeWaTarget(plain) === targetDigits) return false;
+  }
+
+  const contactRows = db.prepare("SELECT id, phone FROM stakeholder_contacts WHERE phone != ''").all();
+  for (const c of contactRows) {
+    const plain = decryptPii(c.phone, `contacts:phone:${c.id}`);
+    if (normalizeWaTarget(plain) === targetDigits) return true;
+  }
+  return false;
+}
+
+export async function sendWhatsAppMessage(db, settings, { target, text, actor = null, contextLabel = 'Notifikasi WhatsApp', allowStakeholder = false }) {
   const enabled = settings.wa_enabled === '1';
   if (!enabled) {
     return { ok: false, skipped: true, reason: 'WhatsApp belum diaktifkan.' };
@@ -55,6 +74,17 @@ export async function sendWhatsAppMessage(db, settings, { target, text, actor = 
   const normTarget = normalizeWaTarget(target);
   if (!normTarget) {
     return { ok: false, skipped: true, reason: 'Nomor/Grup WhatsApp tujuan belum valid.' };
+  }
+  if (!allowStakeholder && isExcludedStakeholderPhone(db, normTarget)) {
+    recordAudit(db, {
+      entityType: 'whatsapp',
+      entityId: 'excluded',
+      entityLabel: `${contextLabel} → ${maskTarget(normTarget)}`,
+      action: 'skipped',
+      user: actor,
+      summary: 'Nomor PM/Principal di-exclude dari WhatsApp otomatis.',
+    });
+    return { ok: false, skipped: true, reason: 'Nomor PM / Principal di-exclude dari notifikasi WhatsApp otomatis.' };
   }
   const provider = WA_PROVIDERS.includes(settings.wa_provider) ? settings.wa_provider : 'waha';
   const token = (settings.wa_api_token || '').trim();

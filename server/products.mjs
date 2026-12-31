@@ -1,11 +1,39 @@
 import { diffFields, recordAudit } from './audit.mjs';
 import { requireAuth, requireLeaderOrAdmin } from './auth.mjs';
 import { runInTransaction } from './db.mjs';
-import { decryptPii } from './pqc.mjs';
+import { decryptPii, encryptPii } from './pqc.mjs';
 import { HttpError, newId, nowIso, readJsonBody, sendJson } from './utils.mjs';
 import { computeDaysIdle, computeTeamWorkload } from './workload.mjs';
 
 const VALID_PROFICIENCIES = ['primary', 'secondary'];
+const CONTACT_ROLES = ['pm', 'principal_se', 'principal_sales'];
+
+export function listStakeholderContacts(db) {
+  const rows = db.prepare(`
+    SELECT c.*, pr.name AS product_name, uc.name AS created_by_name, uu.name AS updated_by_name
+    FROM stakeholder_contacts c
+    LEFT JOIN products pr ON pr.id = c.product_id
+    LEFT JOIN users uc ON uc.id = c.created_by
+    LEFT JOIN users uu ON uu.id = c.updated_by
+    ORDER BY c.is_active DESC, c.role_type ASC, c.name ASC
+  `).all();
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    roleType: r.role_type,
+    company: r.company || '',
+    productId: r.product_id || null,
+    productName: r.product_name || null,
+    email: r.email ? decryptPii(r.email, `contacts:email:${r.id}`) : '',
+    phone: r.phone ? decryptPii(r.phone, `contacts:phone:${r.id}`) : '',
+    notes: r.notes || '',
+    isActive: Boolean(r.is_active),
+    createdByName: r.created_by_name || '',
+    updatedByName: r.updated_by_name || r.created_by_name || '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+}
 
 function listHydratedProducts(db) {
   const workload = computeTeamWorkload(db);
@@ -240,6 +268,113 @@ export async function handleProductRoutes(db, req, res, pathname) {
       requireLeaderOrAdmin(user);
       recordAudit(db, { entityType: 'product', entityId: productId, entityLabel: existing.name, action: 'deleted', user, summary: 'Produk dihapus dari katalog.' });
       db.prepare('DELETE FROM products WHERE id = ?').run(productId);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
+  if (req.method === 'GET' && pathname === '/api/contacts') {
+    requireAuth(db, req);
+    sendJson(res, 200, { contacts: listStakeholderContacts(db) });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/contacts') {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const body = await readJsonBody(req);
+    const name = String(body.name || '').trim();
+    if (name.length < 2 || name.length > 120) {
+      throw new HttpError(400, 'Nama PM / Principal wajib 2–120 karakter.');
+    }
+    const roleType = String(body.roleType || 'pm').trim();
+    if (!CONTACT_ROLES.includes(roleType)) {
+      throw new HttpError(400, 'Peran kontak tidak valid (pm, principal_se, principal_sales).');
+    }
+    const productId = body.productId && db.prepare('SELECT id FROM products WHERE id = ?').get(String(body.productId))
+      ? String(body.productId) : null;
+    const company = String(body.company || '').trim().slice(0, 120);
+    const emailPlain = String(body.email || '').trim().slice(0, 160);
+    const phonePlain = String(body.phone || '').trim().slice(0, 40);
+    const notes = String(body.notes || '').trim().slice(0, 1000);
+    const id = newId();
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO stakeholder_contacts (id, name, role_type, company, product_id, email, phone, notes, is_active, created_by, updated_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    `).run(
+      id, name, roleType, company, productId,
+      emailPlain ? encryptPii(emailPlain, `contacts:email:${id}`) : '',
+      phonePlain ? encryptPii(phonePlain, `contacts:phone:${id}`) : '',
+      notes, user.id, user.id, now, now
+    );
+    recordAudit(db, { entityType: 'contact', entityId: id, entityLabel: `${name} (${roleType})`, action: 'created', user, summary: `Menambah kontak ${roleType}: ${name}.`, now });
+    const contact = listStakeholderContacts(db).find((c) => c.id === id);
+    sendJson(res, 201, { contact });
+    return true;
+  }
+
+  const contactMatch = pathname.match(/^\/api\/contacts\/([^/]+)$/);
+  if (contactMatch) {
+    const { user } = requireAuth(db, req);
+    requireLeaderOrAdmin(user);
+    const contactId = decodeURIComponent(contactMatch[1]);
+    const existing = db.prepare('SELECT * FROM stakeholder_contacts WHERE id = ?').get(contactId);
+    if (!existing) throw new HttpError(404, 'Kontak PM / Principal tidak ditemukan.');
+
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+      if (name.length < 2 || name.length > 120) {
+        throw new HttpError(400, 'Nama PM / Principal wajib 2–120 karakter.');
+      }
+      const roleType = body.roleType !== undefined ? String(body.roleType).trim() : existing.role_type;
+      if (!CONTACT_ROLES.includes(roleType)) {
+        throw new HttpError(400, 'Peran kontak tidak valid.');
+      }
+      const productId = body.productId !== undefined
+        ? (body.productId && db.prepare('SELECT id FROM products WHERE id = ?').get(String(body.productId)) ? String(body.productId) : null)
+        : existing.product_id;
+      const company = body.company !== undefined ? String(body.company).trim().slice(0, 120) : existing.company;
+      const encEmail = body.email !== undefined
+        ? (String(body.email).trim() ? encryptPii(String(body.email).trim().slice(0, 160), `contacts:email:${contactId}`) : '')
+        : existing.email;
+      const encPhone = body.phone !== undefined
+        ? (String(body.phone).trim() ? encryptPii(String(body.phone).trim().slice(0, 40), `contacts:phone:${contactId}`) : '')
+        : existing.phone;
+      const notes = body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : existing.notes;
+      const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+      const now = nowIso();
+      db.prepare(`
+        UPDATE stakeholder_contacts
+        SET name = ?, role_type = ?, company = ?, product_id = ?, email = ?, phone = ?, notes = ?, is_active = ?, updated_by = ?, updated_at = ?
+        WHERE id = ?
+      `).run(name, roleType, company, productId, encEmail, encPhone, notes, isActive, user.id, now, contactId);
+      recordAudit(db, {
+        entityType: 'contact',
+        entityId: contactId,
+        entityLabel: `${name} (${roleType})`,
+        action: 'updated',
+        user,
+        changes: diffFields(existing, { name, role_type: roleType, company, is_active: isActive }, [
+          { key: 'name', label: 'Nama' },
+          { key: 'role_type', label: 'Peran' },
+          { key: 'company', label: 'Perusahaan' },
+          { key: 'is_active', label: 'Aktif', format: (v) => (v ? 'Ya' : 'Tidak') },
+        ]),
+        now,
+      });
+      const contact = listStakeholderContacts(db).find((c) => c.id === contactId);
+      sendJson(res, 200, { contact });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      runInTransaction(db, () => {
+        db.prepare('UPDATE projects SET pm_contact_id = NULL WHERE pm_contact_id = ?').run(contactId);
+        db.prepare('DELETE FROM stakeholder_contacts WHERE id = ?').run(contactId);
+        recordAudit(db, { entityType: 'contact', entityId: contactId, entityLabel: existing.name, action: 'deleted', user, summary: 'Kontak PM / Principal dihapus.' });
+      });
       sendJson(res, 200, { ok: true });
       return true;
     }

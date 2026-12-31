@@ -215,6 +215,33 @@ function hydrateProjects(db, rows, currentUserId) {
     });
   }
 
+  const allContactRows = db.prepare(`
+    SELECT c.id, c.name, c.role_type, c.company, c.product_id, pr.name AS product_name, c.email, c.phone
+    FROM stakeholder_contacts c
+    LEFT JOIN products pr ON pr.id = c.product_id
+  `).all();
+  const contactById = new Map(allContactRows.map((c) => [c.id, {
+    id: c.id,
+    name: c.name,
+    roleType: c.role_type,
+    company: c.company || '',
+    productId: c.product_id || null,
+    productName: c.product_name || null,
+    email: c.email ? decryptPii(c.email, `contacts:email:${c.id}`) : '',
+    phone: c.phone ? decryptPii(c.phone, `contacts:phone:${c.id}`) : '',
+  }]));
+
+  const ppRows = db.prepare(`
+    SELECT project_id, contact_id FROM project_principals WHERE project_id IN (${placeholders})
+  `).all(...ids);
+  const principalsMap = new Map();
+  for (const r of ppRows) {
+    const info = contactById.get(r.contact_id);
+    if (!info) continue;
+    if (!principalsMap.has(r.project_id)) principalsMap.set(r.project_id, []);
+    principalsMap.get(r.project_id).push(info);
+  }
+
   const docMap = new Map(docCounts.map((d) => [d.project_id, { count: Number(d.count), totalBytes: Number(d.total_bytes) }]));
   const updateMap = new Map(latestUpdates.map((u) => [u.project_id, {
     note: u.note,
@@ -262,6 +289,9 @@ function hydrateProjects(db, rows, currentUserId) {
       members,
       pendingMembers: pendingMemberMap.get(row.id) || [],
       products: productMap.get(row.id) || [],
+      pmContactId: row.pm_contact_id || null,
+      pmContact: row.pm_contact_id ? (contactById.get(row.pm_contact_id) || null) : null,
+      principals: principalsMap.get(row.id) || [],
       myAssignmentRole: myMembership ? myMembership.assignmentRole : null,
       documentCount: docs.count,
       documentBytes: docs.totalBytes,
@@ -363,6 +393,16 @@ function validateProgress(value) {
   return Math.round(num);
 }
 
+function replaceProjectPrincipals(db, projectId, principalIds, now) {
+  db.prepare('DELETE FROM project_principals WHERE project_id = ?').run(projectId);
+  const uniqueIds = [...new Set(principalIds.filter((id) => typeof id === 'string' && id.trim()))];
+  const existsStmt = db.prepare("SELECT id FROM stakeholder_contacts WHERE id = ? AND role_type IN ('principal_se','principal_sales')");
+  const ins = db.prepare('INSERT OR IGNORE INTO project_principals (project_id, contact_id, created_at) VALUES (?, ?, ?)');
+  for (const cid of uniqueIds) {
+    if (existsStmt.get(cid)) ins.run(projectId, cid, now);
+  }
+}
+
 export async function handleProjectRoutes(db, req, res, pathname, searchParams, removeProjectFiles) {
   if (req.method === 'GET' && pathname === '/api/projects') {
     const { user } = requireAuth(db, req);
@@ -372,6 +412,7 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     const phase = searchParams.get('phase') || '';
     const status = searchParams.get('status') || '';
     const productId = searchParams.get('productId') || '';
+    const pmId = searchParams.get('pmId') || '';
     const staleOnly = searchParams.get('staleOnly') === '1';
     const unassignedOnly = searchParams.get('unassignedOnly') === '1';
     const noActivityParam = searchParams.get('noActivity');
@@ -403,6 +444,10 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
     if (productId) {
       clauses.push('EXISTS (SELECT 1 FROM project_products pp WHERE pp.project_id = p.id AND pp.product_id = ?)');
       params.push(productId);
+    }
+    if (pmId) {
+      clauses.push('p.pm_contact_id = ?');
+      params.push(pmId);
     }
     if (unassignedOnly) {
       clauses.push("NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.approval_status = 'approved')");
@@ -477,6 +522,10 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
 
     const memberInputs = Array.isArray(body.members) ? body.members : [];
     const productIds = Array.isArray(body.productIds) ? body.productIds : [];
+    const principalIds = Array.isArray(body.principalIds) ? body.principalIds : [];
+    const pmContactId = body.pmContactId && db.prepare("SELECT id FROM stakeholder_contacts WHERE id = ? AND role_type = 'pm'").get(String(body.pmContactId))
+      ? String(body.pmContactId)
+      : null;
     const id = newId();
     const now = nowIso();
 
@@ -489,16 +538,19 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
         INSERT INTO projects (
           id, code, title, client_name, partner_name, description, track, stage, custom_stage, phase,
           status, priority, progress, next_action, challenges, no_current_activity,
-          last_activity_at, start_date, target_date, created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          last_activity_at, start_date, target_date, pm_contact_id, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, nextCode, title, encClient, encPartner, description, track, stage, customStage, phase,
         status, priority, progress, nextAction, challenges, noCurrentActivity ? 1 : 0,
-        now, startDate, targetDate, user.id, user.id, now, now
+        now, startDate, targetDate, pmContactId, user.id, user.id, now, now
       );
 
       if (productIds.length) {
         replaceProjectProducts(db, id, productIds, now);
+      }
+      if (principalIds.length) {
+        replaceProjectPrincipals(db, id, principalIds, now);
       }
 
       const insertMember = db.prepare(`
@@ -754,22 +806,31 @@ export async function handleProjectRoutes(db, req, res, pathname, searchParams, 
       const encClient = encryptPii(clientName, `projects:client:${projectId}`);
       const encPartner = partnerName ? encryptPii(partnerName, `projects:partner:${projectId}`) : '';
 
+      const pmContactId = body.pmContactId !== undefined
+        ? (body.pmContactId && db.prepare("SELECT id FROM stakeholder_contacts WHERE id = ? AND role_type = 'pm'").get(String(body.pmContactId))
+          ? String(body.pmContactId)
+          : null)
+        : (existing.pm_contact_id || null);
+
       const now = nowIso();
       runInTransaction(db, () => {
         db.prepare(`
           UPDATE projects
           SET title = ?, client_name = ?, partner_name = ?, description = ?, track = ?, stage = ?, custom_stage = ?, phase = ?,
               status = ?, priority = ?, progress = ?, next_action = ?, challenges = ?,
-              no_current_activity = ?, last_activity_at = ?, start_date = ?, target_date = ?, updated_by = ?, updated_at = ?
+              no_current_activity = ?, last_activity_at = ?, start_date = ?, target_date = ?, pm_contact_id = ?, updated_by = ?, updated_at = ?
           WHERE id = ?
         `).run(
           title, encClient, encPartner, description, track, stage, customStage, phase,
           status, priority, progress, nextAction, challenges,
-          noCurrentActivity, now, startDate, targetDate, user.id, now, projectId
+          noCurrentActivity, now, startDate, targetDate, pmContactId, user.id, now, projectId
         );
 
         if (Array.isArray(body.productIds)) {
           replaceProjectProducts(db, projectId, body.productIds, now);
+        }
+        if (Array.isArray(body.principalIds)) {
+          replaceProjectPrincipals(db, projectId, body.principalIds, now);
         }
 
         const changes = [];

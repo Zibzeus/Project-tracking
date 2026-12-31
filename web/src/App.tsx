@@ -59,6 +59,7 @@ import {
   ROLE_LABELS,
   type ShowcaseItem,
   type SizingQuote,
+  type StakeholderContact,
   type SyncMeeting,
   type User,
   type WorkloadResponse,
@@ -93,6 +94,7 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
+  const [contacts, setContacts] = useState<StakeholderContact[]>([]);
   const [workload, setWorkload] = useState<WorkloadResponse | null>(null);
   const [requestsData, setRequestsData] = useState<RequestsResponse | null>(null);
   const [povs, setPovs] = useState<PovItem[]>([]);
@@ -158,6 +160,7 @@ export default function App() {
       api.listShowcase(signal),
       api.listSyncMeetings(signal),
       api.listBackupApprovals(signal),
+      api.listContacts(signal),
     ]);
     if (results[0].status === 'fulfilled') setProjects(results[0].value.projects);
     if (results[1].status === 'fulfilled') setUsers(results[1].value.users);
@@ -172,6 +175,7 @@ export default function App() {
     if (results[10].status === 'fulfilled') setShowcaseItems(results[10].value.items);
     if (results[11].status === 'fulfilled') setSyncMeetings(results[11].value.meetings);
     if (results[12].status === 'fulfilled') setBackupApprovals(results[12].value.items);
+    if (results[13].status === 'fulfilled') setContacts(results[13].value.contacts);
   }, []);
 
   useEffect(() => {
@@ -575,6 +579,7 @@ export default function App() {
               user={auth.user}
               users={users}
               products={products}
+              contacts={contacts}
               privacyMask={privacyMask}
               onBack={() => setSelectedProjectId(null)}
               onChanged={() => void refreshAll()}
@@ -623,6 +628,7 @@ export default function App() {
               user={auth.user}
               projects={projects}
               products={products}
+              contacts={contacts}
               privacyMask={privacyMask}
               quickUpdateMode={quickUpdateMode}
               onQuickUpdateModeChange={setQuickUpdateMode}
@@ -698,6 +704,7 @@ export default function App() {
               user={auth.user}
               projects={projects}
               products={products}
+              contacts={contacts}
               privacyMask={privacyMask}
               onOpenProject={(id) => setSelectedProjectId(id)}
               onCreateDeployment={() => {
@@ -724,6 +731,7 @@ export default function App() {
               user={auth.user}
               users={users}
               products={products}
+              contacts={contacts}
               privacyMask={privacyMask}
               onOpenProject={(id) => setSelectedProjectId(id)}
               onRefresh={() => void refreshAll()}
@@ -811,6 +819,7 @@ export default function App() {
         user={auth.user}
         users={users}
         products={products}
+        contacts={contacts}
         onClose={() => setCreateOpen(false)}
         onCreated={(id) => {
           void refreshAll();

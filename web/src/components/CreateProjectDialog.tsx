@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { api } from '../api';
 import {
+  CONTACT_ROLE_LABELS,
   PRIORITIES,
   PRIORITY_LABELS,
   type ProductItem,
@@ -10,6 +11,7 @@ import {
   type ProjectTrack,
   STAGE_LABELS,
   stagesForTrack,
+  type StakeholderContact,
   STATUS_LABELS,
   STATUSES,
   type User,
@@ -22,6 +24,7 @@ interface CreateProjectDialogProps {
   user: User;
   users: User[];
   products: ProductItem[];
+  contacts: StakeholderContact[];
   onClose: () => void;
   onCreated: (projectId: string) => void;
 }
@@ -32,6 +35,7 @@ export function CreateProjectDialog({
   user,
   users,
   products,
+  contacts,
   onClose,
   onCreated,
 }: CreateProjectDialogProps) {
@@ -46,6 +50,8 @@ export function CreateProjectDialog({
   const [priority, setPriority] = useState<ProjectPriority>('medium');
   const [targetDate, setTargetDate] = useState('');
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
+  const [pmContactId, setPmContactId] = useState('');
+  const [selectedPrincipals, setSelectedPrincipals] = useState<string[]>([]);
   const [extraMemberId, setExtraMemberId] = useState('');
   const [extraMemberRole, setExtraMemberRole] = useState<'pic' | 'sub_pic'>('sub_pic');
   const [busy, setBusy] = useState(false);
@@ -72,6 +78,8 @@ export function CreateProjectDialog({
     setPriority('medium');
     setTargetDate('');
     setSelectedProducts([]);
+    setPmContactId('');
+    setSelectedPrincipals([]);
     setExtraMemberId('');
     setExtraMemberRole('sub_pic');
     setError(null);
@@ -100,6 +108,8 @@ export function CreateProjectDialog({
         progress: 0,
         nextAction,
         productIds: selectedProducts,
+        pmContactId: pmContactId || null,
+        principalIds: selectedPrincipals,
         targetDate: targetDate || null,
         members,
         assignSelf: true,
@@ -239,6 +249,50 @@ export function CreateProjectDialog({
                     <span>
                       <strong>{prod.name}</strong>
                       {prod.vendor ? <span className="muted"> · {prod.vendor}</span> : null}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">Product Manager (PM) — opsional</span>
+              <select className="select" value={pmContactId} onChange={(e) => setPmContactId(e.target.value)}>
+                <option value="">Belum ditetapkan</option>
+                {contacts.filter((c) => c.roleType === 'pm' && c.isActive !== false).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.productName ? ` · ${c.productName}` : ''}{c.company ? ` (${c.company})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {contacts.some((c) => c.roleType !== 'pm' && c.isActive !== false) ? (
+            <div className="field">
+              <span className="field-label">Principal Terkait (SE / Sales Principal, multi-pilih)</span>
+              <div className="checkbox-grid">
+                {contacts.filter((c) => c.roleType !== 'pm' && c.isActive !== false).map((c) => (
+                  <label key={c.id} className="checkbox-card">
+                    <input
+                      type="checkbox"
+                      checked={selectedPrincipals.includes(c.id)}
+                      onChange={() =>
+                        setSelectedPrincipals((prev) =>
+                          prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                        )
+                      }
+                    />
+                    <span>
+                      <strong>{c.name}</strong>{' '}
+                      <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
+                        {CONTACT_ROLE_LABELS[c.roleType]}
+                      </span>
+                      {c.company || c.productName ? (
+                        <span className="muted"> · {[c.company, c.productName].filter(Boolean).join(' / ')}</span>
+                      ) : null}
                     </span>
                   </label>
                 ))}

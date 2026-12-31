@@ -3,6 +3,7 @@ import { api } from '../api';
 import {
   AUDIT_ACTION_LABELS,
   canEditProjectClient,
+  CONTACT_ROLE_LABELS,
   CRITERIA_STATUS_LABELS,
   type CriteriaStatus,
   DOC_CATEGORIES,
@@ -25,6 +26,7 @@ import {
   type SizingQuote,
   STAGE_LABELS,
   stagesForTrack,
+  type StakeholderContact,
   STATUS_LABELS,
   STATUSES,
   type User,
@@ -46,6 +48,7 @@ interface ProjectWorkspaceViewProps {
   user: User;
   users: User[];
   products: ProductItem[];
+  contacts: StakeholderContact[];
   privacyMask: boolean;
   onBack: () => void;
   onChanged: () => void;
@@ -80,6 +83,7 @@ export function ProjectWorkspaceView({
   user,
   users,
   products,
+  contacts,
   privacyMask,
   onBack,
   onChanged,
@@ -108,6 +112,8 @@ export function ProjectWorkspaceView({
   const [editNoActivity, setEditNoActivity] = useState(false);
   const [editTarget, setEditTarget] = useState('');
   const [editProductIds, setEditProductIds] = useState<string[]>([]);
+  const [editPmContactId, setEditPmContactId] = useState('');
+  const [editPrincipalIds, setEditPrincipalIds] = useState<string[]>([]);
 
   // Members & handover
   const [memberUserId, setMemberUserId] = useState('');
@@ -152,6 +158,8 @@ export function ProjectWorkspaceView({
     setEditNoActivity(next.project.noCurrentActivity);
     setEditTarget(next.project.targetDate || '');
     setEditProductIds(next.project.products.map((p) => p.id));
+    setEditPmContactId(next.project.pmContactId || '');
+    setEditPrincipalIds((next.project.principals || []).map((c) => c.id));
     setFeedProgress(next.project.progress);
     if (next.project.customStage) {
       setFeedStageSel(CUSTOM_STAGE_VALUE);
@@ -291,6 +299,8 @@ export function ProjectWorkspaceView({
         noCurrentActivity: editNoActivity,
         targetDate: editTarget || null,
         productIds: editProductIds,
+        pmContactId: editPmContactId || null,
+        principalIds: editPrincipalIds,
       });
       setDetail(updated);
       syncDrafts(updated);
@@ -541,6 +551,16 @@ export function ProjectWorkspaceView({
         <div className="workspace-meta">
           <span><strong>PIC:</strong> {picNames.length ? picNames.join(', ') : 'Unassigned'}</span>
           <span><strong>Sub-PIC:</strong> {subPicNames.length ? subPicNames.join(', ') : '—'}</span>
+          <span>
+            <strong>PM:</strong>{' '}
+            {p.pmContact ? `${p.pmContact.name}${p.pmContact.company ? ` (${p.pmContact.company})` : ''}` : '—'}
+          </span>
+          <span>
+            <strong>Principal:</strong>{' '}
+            {(p.principals || []).length > 0
+              ? (p.principals || []).map((pr) => `${pr.name} (${pr.roleType === 'principal_se' ? 'SE' : 'Sales'})`).join(', ')
+              : '—'}
+          </span>
           <span><strong>Target:</strong> {formatShortDate(p.targetDate)}</span>
           <span className="num"><strong>Progress:</strong> {p.progress}%</span>
           <span><strong>Dibuat oleh:</strong> {p.createdByName || '—'}</span>
@@ -942,6 +962,49 @@ export function ProjectWorkspaceView({
                         }
                       />
                       <span><strong>{prod.name}</strong> {prod.vendor ? <span className="muted">· {prod.vendor}</span> : null}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <label className="field">
+              <span className="field-label">Product Manager (PM)</span>
+              <select className="select" value={editPmContactId} disabled={!canEdit} onChange={(e) => setEditPmContactId(e.target.value)}>
+                <option value="">Belum ditetapkan</option>
+                {contacts.filter((c) => c.roleType === 'pm' && c.isActive !== false).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.productName ? ` · ${c.productName}` : ''}{c.company ? ` (${c.company})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {contacts.some((c) => c.roleType !== 'pm' && c.isActive !== false) ? (
+              <div className="field">
+                <span className="field-label">Principal Terkait (Principal SE / Sales Principal)</span>
+                <div className="checkbox-grid">
+                  {contacts.filter((c) => c.roleType !== 'pm' && c.isActive !== false).map((c) => (
+                    <label key={c.id} className="checkbox-card">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={editPrincipalIds.includes(c.id)}
+                        onChange={() =>
+                          setEditPrincipalIds((prev) =>
+                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                          )
+                        }
+                      />
+                      <span>
+                        <strong>{c.name}</strong>{' '}
+                        <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
+                          {CONTACT_ROLE_LABELS[c.roleType]}
+                        </span>
+                        {c.company || c.productName ? (
+                          <span className="muted"> · {[c.company, c.productName].filter(Boolean).join(' / ')}</span>
+                        ) : null}
+                      </span>
                     </label>
                   ))}
                 </div>

@@ -449,6 +449,33 @@ db.prepare(`
   VALUES (?, ?, 'sub_pic', ?, 'pending', null, null, ?, ?)
 `).run('prj-01', 'u-bima', 'u-rina', 'Bantu troubleshooting jaringan sisi DC DRC.', isoDaysAgo(1));
 
+// 7d. Demo PM & Principal contacts (PQC-encrypted email & phone) + links to projects
+const insContact = db.prepare(`
+  INSERT OR IGNORE INTO stakeholder_contacts (
+    id, name, role_type, company, product_id, email, phone, notes, is_active, created_by, updated_by, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'u-najib', 'u-najib', ?, ?)
+`);
+const demoContacts = [
+  ['cnt-pm-eh', 'Andi Pratama', 'pm', 'Virtus Technology', 'prod-extrahop', 'andi.pm@demo.local', '081211110001', 'PM lini produk Network & NDR'],
+  ['cnt-pm-cs', 'Sari Wulandari', 'pm', 'Virtus Technology', 'prod-crowdstrike', 'sari.pm@demo.local', '081211110002', 'PM lini produk Endpoint & XDR'],
+  ['cnt-pr-se-eh', 'Kevin Wijaya', 'principal_se', 'ExtraHop APAC', 'prod-extrahop', 'kevin.se@extrahop.demo', '081211110003', 'Solutions Architect / Principal SE ExtraHop'],
+  ['cnt-pr-sls-cs', 'Hendro Susilo', 'principal_sales', 'CrowdStrike ID', 'prod-crowdstrike', 'hendro.sales@crowdstrike.demo', '081211110004', 'Account Executive / Sales Principal CrowdStrike'],
+];
+for (const c of demoContacts) {
+  insContact.run(
+    c[0], c[1], c[2], c[3], c[4],
+    encryptPii(c[5], `contacts:email:${c[0]}`),
+    encryptPii(c[6], `contacts:phone:${c[0]}`),
+    c[7], isoDaysAgo(18), isoDaysAgo(2)
+  );
+}
+db.prepare("UPDATE projects SET pm_contact_id = 'cnt-pm-eh' WHERE id IN ('prj-01','prj-03','prj-08','prj-10')").run();
+db.prepare("UPDATE projects SET pm_contact_id = 'cnt-pm-cs' WHERE id IN ('prj-02','prj-09')").run();
+const insPrinc = db.prepare('INSERT OR IGNORE INTO project_principals (project_id, contact_id, created_at) VALUES (?, ?, ?)');
+insPrinc.run('prj-01', 'cnt-pr-se-eh', isoDaysAgo(12));
+insPrinc.run('prj-02', 'cnt-pr-sls-cs', isoDaysAgo(10));
+insPrinc.run('prj-03', 'cnt-pr-se-eh', isoDaysAgo(7));
+
 // 8. BOM & VM Sizing Quotes (4 quotes including v1 & v2 Primary)
 const insQuote = db.prepare(`
   INSERT INTO sizing_quotes (id, code, project_id, product_id, title, quote_type, version_num, is_primary, bom_items_json, vm_specs_json, notes, created_by, updated_by, created_at, updated_at)

@@ -249,14 +249,15 @@ function buildPrompt(kind, contextProjects, user, periodKey, workloadSummary = n
     lines.push(JSON.stringify(expiringPovs));
   }
   lines.push(
+    'ATURAN KETAT: DILARANG KERAS mengarang kode project, nama customer, atau tugas fiktif yang tidak ada dalam data JSON di atas.',
     'Balas HANYA dalam JSON valid tanpa markdown fence dengan struktur persis:',
-    '{"title":"...","summary":"2 kalimat ringkasan","items":[{"text":"tindakan konkret","projectCode":"PRJ-XXXX-XXX atau null","priority":"high|medium|low"}]}',
-    'Buat 3 sampai 6 item checklist yang spesifik menyebut kode project, request Q1/Q2, atau nama SE yang overload bila relevan.'
+    '{"title":"...","summary":"2 kalimat ringkasan","items":[{"text":"tindakan konkret","projectCode":"kode project yang BENAR-BENAR ada di JSON data di atas, atau null","priority":"high|medium|low"}]}',
+    'Buat 3 sampai 5 item checklist yang spesifik berdasarkan data nyata di atas.'
   );
   return lines.join('\n');
 }
 
-function parseAiJsonResponse(rawText, fallback) {
+export function parseAiJsonResponse(rawText, fallback, validProjectCodes = new Set()) {
   if (!rawText || typeof rawText !== 'string') return fallback;
   const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const start = cleaned.indexOf('{');
@@ -266,14 +267,25 @@ function parseAiJsonResponse(rawText, fallback) {
       const parsed = JSON.parse(cleaned.slice(start, end + 1));
       const items = Array.isArray(parsed.items)
         ? parsed.items
-            .map((it) => ({
-              id: newId(),
-              text: String(it?.text || '').trim().slice(0, 400),
-              projectCode: it?.projectCode ? String(it.projectCode).slice(0, 40) : null,
-              priority: ['high', 'medium', 'low'].includes(it?.priority) ? it.priority : 'medium',
-              done: false,
-            }))
-            .filter((it) => it.text.length > 0)
+            .map((it) => {
+              const text = String(it?.text || '').trim().slice(0, 400);
+              const rawCode = it?.projectCode ? String(it.projectCode).trim() : '';
+              const normalizedCode = (!rawCode || rawCode.toLowerCase() === 'null' || rawCode.toLowerCase() === 'none' || !validProjectCodes.has(rawCode))
+                ? null
+                : rawCode.slice(0, 40);
+              return {
+                id: newId(),
+                text,
+                projectCode: normalizedCode,
+                priority: ['high', 'medium', 'low'].includes(it?.priority) ? it.priority : 'medium',
+                done: false,
+              };
+            })
+            .filter((it) => {
+              if (!it.text) return false;
+              const mentionedCodes = it.text.match(/\bPRJ-\d{4}-\d+\b/gi) || [];
+              return mentionedCodes.every((c) => validProjectCodes.has(c.toUpperCase()));
+            })
             .slice(0, 8)
         : [];
       if (parsed.summary && items.length) {
@@ -287,11 +299,7 @@ function parseAiJsonResponse(rawText, fallback) {
       // Fall through to plain text wrapper.
     }
   }
-  return {
-    title: fallback.title,
-    summary: cleaned.slice(0, 600),
-    items: fallback.items,
-  };
+  return fallback;
 }
 
 async function callConfiguredAi(settings, prompt) {
@@ -421,17 +429,23 @@ export async function generateBriefing(db, { kind, user = null, periodKey = null
 
   const openRequests = kind === 'daily_personal' ? null : listOpenPriorityRequests(db);
   const expiringPovs = listExpiringPovs(db, 14);
+  const hasRealData = contextProjects.length > 0 || (openRequests && openRequests.length > 0) || expiringPovs.length > 0;
+  const validProjectCodes = new Set(contextProjects.map((p) => String(p.code || '').toUpperCase()).filter(Boolean));
 
-  try {
-    const prompt = buildPrompt(kind, contextProjects, user, resolvedPeriod, workloadSummary, openRequests, expiringPovs);
-    const aiOut = await callConfiguredAi(settings, prompt);
-    providerUsed = aiOut.providerUsed;
-    warning = aiOut.warning;
-    if (aiOut.text) {
-      finalResult = parseAiJsonResponse(aiOut.text, fallback);
+  if (hasRealData) {
+    try {
+      const prompt = buildPrompt(kind, contextProjects, user, resolvedPeriod, workloadSummary, openRequests, expiringPovs);
+      const aiOut = await callConfiguredAi(settings, prompt);
+      providerUsed = aiOut.providerUsed;
+      warning = aiOut.warning;
+      if (aiOut.text) {
+        finalResult = parseAiJsonResponse(aiOut.text, fallback, validProjectCodes);
+      }
+    } catch (err) {
+      warning = `AI gagal merespons (${err.message}). Menampilkan ringkasan analitik lokal.`;
+      providerUsed = 'local_summary';
     }
-  } catch (err) {
-    warning = `AI gagal merespons (${err.message}). Menampilkan ringkasan analitik lokal.`;
+  } else {
     providerUsed = 'local_summary';
   }
 

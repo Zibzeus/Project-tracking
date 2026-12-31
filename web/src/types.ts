@@ -93,6 +93,31 @@ export interface RequestsResponse {
   };
 }
 
+export type ContactRoleType = 'pm' | 'principal_se' | 'principal_sales';
+
+export const CONTACT_ROLE_LABELS: Record<ContactRoleType, string> = {
+  pm: 'Product Manager (PM)',
+  principal_se: 'Principal SE',
+  principal_sales: 'Principal Sales',
+};
+
+export interface StakeholderContact {
+  id: string;
+  name: string;
+  roleType: ContactRoleType;
+  company: string;
+  productId: string | null;
+  productName: string | null;
+  email: string;
+  phone: string;
+  notes?: string;
+  isActive?: boolean;
+  createdByName?: string;
+  updatedByName?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ProjectMember {
   userId: string;
   name: string;
@@ -187,6 +212,9 @@ export interface Project {
   members: ProjectMember[];
   pendingMembers?: ProjectMember[];
   products: ProductRef[];
+  pmContactId?: string | null;
+  pmContact?: StakeholderContact | null;
+  principals?: StakeholderContact[];
   myAssignmentRole: AssignmentRole | null;
   documentCount: number;
   documentBytes: number;

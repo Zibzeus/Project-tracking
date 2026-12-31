@@ -8,6 +8,7 @@ import {
   type Project,
   type ProjectStage,
   STAGE_LABELS,
+  type StakeholderContact,
   type User,
 } from '../types';
 import { IconArrowRight, IconCheck, IconPlus, IconZap } from './Icons';
@@ -16,6 +17,7 @@ interface PresalesDashboardViewProps {
   user: User;
   projects: Project[];
   products: ProductItem[];
+  contacts: StakeholderContact[];
   privacyMask: boolean;
   quickUpdateMode: boolean;
   onQuickUpdateModeChange: (next: boolean) => void;
@@ -30,6 +32,7 @@ export function PresalesDashboardView({
   user,
   projects,
   products,
+  contacts,
   privacyMask,
   quickUpdateMode,
   onQuickUpdateModeChange,
@@ -43,6 +46,7 @@ export function PresalesDashboardView({
   const [showStageTable, setShowStageTable] = useState(false);
   const [search, setSearch] = useState('');
   const [productFilter, setProductFilter] = useState('');
+  const [pmFilter, setPmFilter] = useState('');
   const [filterUnassigned, setFilterUnassigned] = useState(false);
   const [filterNoActivity, setFilterNoActivity] = useState(false);
   const [filterStale, setFilterStale] = useState(false);
@@ -60,6 +64,7 @@ export function PresalesDashboardView({
       if (statusTab === 'won' && p.stage !== 'won_handover') return false;
       if (statusTab === 'lost' && p.stage !== 'lost_dropped' && p.status !== 'cancelled') return false;
       if (productFilter && !p.products.some((pr) => pr.id === productFilter)) return false;
+      if (pmFilter && p.pmContactId !== pmFilter) return false;
       if (filterUnassigned && p.members.length > 0) return false;
       if (filterNoActivity && !p.noCurrentActivity) return false;
       if (filterStale && p.daysIdle <= 7) return false;
@@ -71,7 +76,7 @@ export function PresalesDashboardView({
       )) return false;
       return true;
     });
-  }, [presalesAll, scope, statusTab, productFilter, filterUnassigned, filterNoActivity, filterStale, search]);
+  }, [presalesAll, scope, statusTab, productFilter, pmFilter, filterUnassigned, filterNoActivity, filterStale, search]);
 
   const ongoingAll = presalesAll.filter((p) => p.stage !== 'lost_dropped' && p.status !== 'done' && p.status !== 'cancelled');
   const activeOngoing = filtered.filter((p) => !p.noCurrentActivity);
@@ -182,6 +187,14 @@ export function PresalesDashboardView({
                         {p.members.length > 2 ? <span className="muted" style={{ fontSize: 11 }}>+{p.members.length - 2}</span> : null}
                       </div>
                     )}
+                    {p.pmContact ? (
+                      <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>PM: {p.pmContact.name}</div>
+                    ) : null}
+                    {(p.principals || []).length > 0 ? (
+                      <div className="muted" style={{ fontSize: 11 }}>
+                        Principal: {(p.principals || []).map((pr) => pr.name).join(', ')}
+                      </div>
+                    ) : null}
                   </td>
                   <td data-label="Stage">
                     <select
@@ -393,6 +406,18 @@ export function PresalesDashboardView({
           <option value="">Semua Produk</option>
           {products.map((pr) => (
             <option key={pr.id} value={pr.id}>{pr.name}</option>
+          ))}
+        </select>
+        <select
+          className="select"
+          style={{ maxWidth: 180 }}
+          aria-label="Filter PM presales"
+          value={pmFilter}
+          onChange={(e) => setPmFilter(e.target.value)}
+        >
+          <option value="">Semua PM</option>
+          {contacts.filter((c) => c.roleType === 'pm').map((c) => (
+            <option key={c.id} value={c.id}>{c.name}</option>
           ))}
         </select>
         <button type="button" className="pill-btn" aria-pressed={filterUnassigned} onClick={() => setFilterUnassigned((v) => !v)}>

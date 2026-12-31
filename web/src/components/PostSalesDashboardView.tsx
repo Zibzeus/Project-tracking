@@ -8,6 +8,7 @@ import {
   type ProductItem,
   type Project,
   STAGE_LABELS,
+  type StakeholderContact,
   type User,
 } from '../types';
 import { IconPlus } from './Icons';
@@ -16,6 +17,7 @@ interface PostSalesDashboardViewProps {
   user: User;
   projects: Project[];
   products: ProductItem[];
+  contacts: StakeholderContact[];
   privacyMask: boolean;
   onOpenProject: (projectId: string) => void;
   onCreateDeployment: () => void;
@@ -26,6 +28,7 @@ export function PostSalesDashboardView({
   user,
   projects,
   products,
+  contacts,
   privacyMask,
   onOpenProject,
   onCreateDeployment,
@@ -36,6 +39,7 @@ export function PostSalesDashboardView({
   const [showStageTable, setShowStageTable] = useState(false);
   const [search, setSearch] = useState('');
   const [productFilter, setProductFilter] = useState('');
+  const [pmFilter, setPmFilter] = useState('');
   const [blockedOnly, setBlockedOnly] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +52,7 @@ export function PostSalesDashboardView({
     return postSalesAll.filter((p) => {
       if (scope === 'mine' && !p.myAssignmentRole) return false;
       if (productFilter && !p.products.some((pr) => pr.id === productFilter)) return false;
+      if (pmFilter && p.pmContactId !== pmFilter) return false;
       if (blockedOnly && p.status !== 'blocked' && !p.challenges) return false;
       if (q && !(
         p.title.toLowerCase().includes(q) ||
@@ -57,7 +62,7 @@ export function PostSalesDashboardView({
       )) return false;
       return true;
     });
-  }, [postSalesAll, scope, productFilter, blockedOnly, search]);
+  }, [postSalesAll, scope, productFilter, pmFilter, blockedOnly, search]);
 
   const stageCounts = POSTSALES_STAGES.map((stage) => ({
     stage,
@@ -197,6 +202,18 @@ export function PostSalesDashboardView({
             <option key={pr.id} value={pr.id}>{pr.name}</option>
           ))}
         </select>
+        <select
+          className="select"
+          style={{ maxWidth: 180 }}
+          aria-label="Filter PM post-sales"
+          value={pmFilter}
+          onChange={(e) => setPmFilter(e.target.value)}
+        >
+          <option value="">Semua PM</option>
+          {contacts.filter((c) => c.roleType === 'pm').map((c) => (
+            <option key={c.id} value={c.id}>{c.name}</option>
+          ))}
+        </select>
         <button type="button" className="pill-btn" aria-pressed={blockedOnly} onClick={() => setBlockedOnly((v) => !v)}>
           Open Challenges / Blocked
         </button>
@@ -263,6 +280,14 @@ export function PostSalesDashboardView({
                           </span>
                         ))}
                       </div>
+                      {p.pmContact ? (
+                        <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>PM: {p.pmContact.name}</div>
+                      ) : null}
+                      {(p.principals || []).length > 0 ? (
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          Principal: {(p.principals || []).map((pr) => pr.name).join(', ')}
+                        </div>
+                      ) : null}
                     </td>
                     <td data-label="Produk">
                       <div className="chip-list">

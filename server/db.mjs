@@ -420,12 +420,37 @@ CREATE TABLE IF NOT EXISTS pov_backup_pics (
   PRIMARY KEY (pov_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS stakeholder_contacts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role_type TEXT NOT NULL CHECK(role_type IN ('pm','principal_se','principal_sales')),
+  company TEXT NOT NULL DEFAULT '',
+  product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+  email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_principals (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  contact_id TEXT NOT NULL REFERENCES stakeholder_contacts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, contact_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_demo_unit_history_unit ON demo_unit_history(unit_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_povs_status ON povs(status, license_expiry);
 CREATE INDEX IF NOT EXISTS idx_pov_vault_pov ON pov_vault_entries(pov_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_pov_accessories_pov ON pov_accessories(pov_id);
 CREATE INDEX IF NOT EXISTS idx_pov_accessories_acc ON pov_accessories(accessory_id);
 CREATE INDEX IF NOT EXISTS idx_pov_backup_pics_status ON pov_backup_pics(approval_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_contacts_role ON stakeholder_contacts(role_type, is_active, name);
+CREATE INDEX IF NOT EXISTS idx_project_principals_proj ON project_principals(project_id);
 CREATE INDEX IF NOT EXISTS idx_sizing_project ON sizing_quotes(project_id, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_items_meeting ON sync_action_items(meeting_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_product_modules_product ON product_modules(product_id, sort_order, name);
@@ -504,6 +529,7 @@ function runMigrations(db) {
   ensureColumn(db, 'project_members', 'approved_by', 'TEXT');
   ensureColumn(db, 'project_members', 'approved_at', 'TEXT');
   ensureColumn(db, 'project_members', 'approval_note', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'projects', 'pm_contact_id', 'TEXT');
   db.exec(`
     INSERT OR IGNORE INTO pov_backup_pics (pov_id, user_id, approval_status, requested_by, approved_by, approved_at, created_at)
     SELECT id, backup_pic_id, 'approved', created_by, created_by, created_at, created_at

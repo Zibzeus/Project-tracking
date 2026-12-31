@@ -193,6 +193,24 @@ export const api = {
   listProducts: (signal?: AbortSignal) =>
     request<{ products: ProductItem[] }>('/api/products', { signal }),
 
+  listContacts: (signal?: AbortSignal) =>
+    request<{ contacts: import('./types').StakeholderContact[] }>('/api/contacts', { signal }),
+
+  createContact: (payload: Record<string, unknown>) =>
+    request<{ contact: import('./types').StakeholderContact }>('/api/contacts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateContact: (id: string, payload: Record<string, unknown>) =>
+    request<{ contact: import('./types').StakeholderContact }>(`/api/contacts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteContact: (id: string) =>
+    request<{ ok: boolean }>(`/api/contacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   createProduct: (payload: {
     name: string;
     vendor: string;
@@ -283,6 +301,8 @@ export const api = {
     challenges?: string;
     noCurrentActivity?: boolean;
     productIds?: string[];
+    pmContactId?: string | null;
+    principalIds?: string[];
     startDate?: string | null;
     targetDate?: string | null;
     members?: Array<{ userId: string; assignmentRole: AssignmentRole }>;
@@ -310,6 +330,8 @@ export const api = {
       challenges: string;
       noCurrentActivity: boolean;
       productIds: string[];
+      pmContactId: string | null;
+      principalIds: string[];
       startDate: string | null;
       targetDate: string | null;
     }>

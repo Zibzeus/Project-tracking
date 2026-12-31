@@ -1,6 +1,8 @@
 import { type FormEvent, useMemo, useState } from 'react';
 import { api } from '../api';
 import {
+  CONTACT_ROLE_LABELS,
+  type ContactRoleType,
   COVERAGE_RISK_LABELS,
   type CoverageRisk,
   isLeaderOrAdmin,
@@ -10,6 +12,7 @@ import {
   PRODUCT_CATEGORIES,
   type ProductItem,
   STAGE_LABELS,
+  type StakeholderContact,
   type User,
 } from '../types';
 import { IconPlus, IconTrash } from './Icons';
@@ -19,10 +22,13 @@ interface ProductHubViewProps {
   user: User;
   users: User[];
   products: ProductItem[];
+  contacts: StakeholderContact[];
   privacyMask: boolean;
   onOpenProject: (projectId: string) => void;
   onRefresh: () => void;
 }
+
+const CONTACT_ROLE_LIST: ContactRoleType[] = ['pm', 'principal_se', 'principal_sales'];
 
 function riskBadgeClass(risk: CoverageRisk): string {
   if (risk === 'no_se') return 'badge badge-danger';
@@ -35,10 +41,12 @@ export function ProductHubView({
   user,
   users,
   products,
+  contacts,
   privacyMask,
   onOpenProject,
   onRefresh,
 }: ProductHubViewProps) {
+  const [hubTab, setHubTab] = useState<'products' | 'contacts'>('products');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -49,8 +57,23 @@ export function ProductHubView({
   const [category, setCategory] = useState('Security');
   const [description, setDescription] = useState('');
   const [specMap, setSpecMap] = useState<Record<string, 'primary' | 'secondary'>>({});
+
+  // PM & Principal contacts state
+  const [contactSearch, setContactSearch] = useState('');
+  const [contactRoleFilter, setContactRoleFilter] = useState('');
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [editingContact, setEditingContact] = useState<StakeholderContact | null>(null);
+  const [cName, setCName] = useState('');
+  const [cRoleType, setCRoleType] = useState<ContactRoleType>('pm');
+  const [cCompany, setCCompany] = useState('');
+  const [cProductId, setCProductId] = useState('');
+  const [cEmail, setCEmail] = useState('');
+  const [cPhone, setCPhone] = useState('');
+  const [cNotes, setCNotes] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const isManager = isLeaderOrAdmin(user);
 
@@ -131,6 +154,87 @@ export function ProductHubView({
     }
   }
 
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    return contacts.filter((c) => {
+      if (contactRoleFilter && c.roleType !== contactRoleFilter) return false;
+      if (q && !(c.name.toLowerCase().includes(q) || c.company.toLowerCase().includes(q) || (c.productName || '').toLowerCase().includes(q) || c.email.toLowerCase().includes(q))) {
+        return false;
+      }
+      return true;
+    });
+  }, [contacts, contactRoleFilter, contactSearch]);
+
+  function openCreateContact() {
+    setEditingContact(null);
+    setCName('');
+    setCRoleType('pm');
+    setCCompany('');
+    setCProductId('');
+    setCEmail('');
+    setCPhone('');
+    setCNotes('');
+    setError(null);
+    setContactModalOpen(true);
+  }
+
+  function openEditContact(c: StakeholderContact) {
+    setEditingContact(c);
+    setCName(c.name);
+    setCRoleType(c.roleType);
+    setCCompany(c.company);
+    setCProductId(c.productId || '');
+    setCEmail(c.email);
+    setCPhone(c.phone);
+    setCNotes(c.notes || '');
+    setError(null);
+    setContactModalOpen(true);
+  }
+
+  async function handleSaveContact(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const payload = {
+      name: cName,
+      roleType: cRoleType,
+      company: cCompany,
+      productId: cProductId || null,
+      email: cEmail,
+      phone: cPhone,
+      notes: cNotes,
+    };
+    try {
+      if (editingContact) {
+        await api.updateContact(editingContact.id, payload);
+        setNotice('Kontak PM / Principal diperbarui.');
+      } else {
+        await api.createContact(payload);
+        setNotice('Kontak PM / Principal ditambahkan.');
+      }
+      setContactModalOpen(false);
+      setEditingContact(null);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan kontak.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteContact(c: StakeholderContact) {
+    if (!window.confirm(`Hapus kontak "${c.name}"? Tautan PM/Principal pada project terkait akan dikosongkan.`)) return;
+    setError(null);
+    try {
+      await api.deleteContact(c.id);
+      setNotice('Kontak dihapus.');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus kontak.');
+    }
+  }
+
   const singleSeCount = products.filter((p) => p.coverageRisk === 'single_se' || p.coverageRisk === 'no_se').length;
   const busyRiskCount = products.filter((p) => p.coverageRisk === 'all_busy').length;
 
@@ -140,20 +244,39 @@ export function ProductHubView({
         <div>
           <h1 className="page-title">Product Hub</h1>
           <p className="page-subtitle">
-            Kelola produk/principal secara manual, lihat siapa SE spesialisnya beserta load, dan lacak setiap project kemana &amp; siapa yang handle.
+            Kelola produk/principal, SE spesialis beserta load, serta daftar manual Product Manager (PM) &amp; Principal (SE / Sales).
           </p>
         </div>
         {isManager ? (
-          <button type="button" className="btn btn-primary" onClick={openCreate}>
-            <IconPlus size={15} />
-            Tambah Produk
-          </button>
+          hubTab === 'products' ? (
+            <button type="button" className="btn btn-primary" onClick={openCreate}>
+              <IconPlus size={15} />
+              Tambah Produk
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={openCreateContact}>
+              <IconPlus size={15} />
+              Tambah PM / Principal
+            </button>
+          )
         ) : null}
       </div>
 
       {error ? <div className="banner banner-error" role="alert">{error}</div> : null}
+      {notice ? <div className="banner banner-ok">{notice}</div> : null}
 
-      <div className="kpi-row">
+      <div className="tablist" role="tablist" aria-label="Tab Product Hub">
+        <button type="button" role="tab" className="tab-btn" aria-selected={hubTab === 'products'} onClick={() => setHubTab('products')}>
+          Produk &amp; SE Coverage ({products.length})
+        </button>
+        <button type="button" role="tab" className="tab-btn" aria-selected={hubTab === 'contacts'} onClick={() => setHubTab('contacts')}>
+          PM &amp; Principal ({contacts.length})
+        </button>
+      </div>
+
+      {hubTab === 'products' ? (
+        <>
+          <div className="kpi-row">
         <div className="kpi">
           <div className="kpi-label">Total Produk</div>
           <div className="kpi-value">{products.length}</div>
@@ -298,6 +421,137 @@ export function ProductHubView({
           ))}
         </div>
       )}
+        </>
+      ) : (
+        <>
+          <div className="toolbar">
+            <input
+              type="search"
+              className="input"
+              style={{ maxWidth: 260 }}
+              placeholder="Cari nama, vendor, produk, email..."
+              value={contactSearch}
+              onChange={(e) => setContactSearch(e.target.value)}
+            />
+            <button type="button" className="pill-btn" aria-pressed={contactRoleFilter === ''} onClick={() => setContactRoleFilter('')}>Semua</button>
+            {CONTACT_ROLE_LIST.map((r) => (
+              <button key={r} type="button" className="pill-btn" aria-pressed={contactRoleFilter === r} onClick={() => setContactRoleFilter(r)}>
+                {CONTACT_ROLE_LABELS[r]}
+              </button>
+            ))}
+          </div>
+
+          <div className="table-wrapper" tabIndex={0} role="region" aria-label="Daftar PM dan Principal">
+            <table className="data-table responsive-table">
+              <thead>
+                <tr>
+                  <th scope="col">Nama</th>
+                  <th scope="col">Peran</th>
+                  <th scope="col">Perusahaan / Produk</th>
+                  <th scope="col">Kontak (PQC)</th>
+                  <th scope="col">Catatan</th>
+                  {isManager ? <th scope="col">Aksi</th> : null}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredContacts.length === 0 ? (
+                  <tr>
+                    <td colSpan={isManager ? 6 : 5} className="muted">
+                      Belum ada daftar PM / Principal. {isManager ? 'Klik Tambah PM / Principal untuk mengisi manual.' : 'Hubungi Leader Team untuk menambahkan.'}
+                    </td>
+                  </tr>
+                ) : filteredContacts.map((c) => (
+                  <tr key={c.id}>
+                    <th scope="row">
+                      <div>{c.name}</div>
+                      {(c.createdByName || c.updatedByName) ? (
+                        <div className="meta-stamp" style={{ fontWeight: 400 }}>
+                          Dibuat: {c.createdByName || '—'} · Diubah: {c.updatedByName || c.createdByName || '—'}
+                        </div>
+                      ) : null}
+                    </th>
+                    <td data-label="Peran">
+                      <span className={c.roleType === 'pm' ? 'badge badge-accent' : c.roleType === 'principal_se' ? 'badge badge-blue' : 'badge badge-ok'}>
+                        {CONTACT_ROLE_LABELS[c.roleType]}
+                      </span>
+                    </td>
+                    <td data-label="Perusahaan / Produk">
+                      <div>{c.company || '—'}</div>
+                      {c.productName ? <div className="muted" style={{ fontSize: 11.5 }}>{c.productName}</div> : null}
+                    </td>
+                    <td data-label="Kontak">
+                      {c.email ? <div style={{ fontSize: 12 }}>{c.email}</div> : null}
+                      {c.phone ? <div className="mono muted" style={{ fontSize: 11.5 }}>{c.phone}</div> : null}
+                      {!c.email && !c.phone ? <span className="muted">—</span> : null}
+                    </td>
+                    <td data-label="Catatan" style={{ maxWidth: 220 }}>{c.notes || <span className="muted">—</span>}</td>
+                    {isManager ? (
+                      <td data-label="Aksi">
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button type="button" className="btn btn-sm" onClick={() => openEditContact(c)}>Edit</button>
+                          <button type="button" className="btn btn-icon btn-danger" aria-label={`Hapus ${c.name}`} onClick={() => void handleDeleteContact(c)}>
+                            <IconTrash size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    ) : null}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      <ModalDialog
+        open={contactModalOpen}
+        title={editingContact ? `Edit Kontak — ${editingContact.name}` : 'Tambah PM / Principal'}
+        onClose={() => { setContactModalOpen(false); setEditingContact(null); }}
+      >
+        <form onSubmit={handleSaveContact}>
+          <div className="dialog-body form-stack">
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label">Nama Lengkap</span>
+                <input className="input" required minLength={2} value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Contoh: Budi Santoso" />
+              </label>
+              <label className="field">
+                <span className="field-label">Peran</span>
+                <select className="select" value={cRoleType} onChange={(e) => setCRoleType(e.target.value as ContactRoleType)}>
+                  {CONTACT_ROLE_LIST.map((r) => <option key={r} value={r}>{CONTACT_ROLE_LABELS[r]}</option>)}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Produk Terkait</span>
+                <select className="select" value={cProductId} onChange={(e) => setCProductId(e.target.value)}>
+                  <option value="">Lintas produk / umum</option>
+                  {products.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Perusahaan / Vendor</span>
+                <input className="input" value={cCompany} onChange={(e) => setCCompany(e.target.value)} placeholder="Mis. Virtus / ExtraHop / CrowdStrike" />
+              </label>
+              <label className="field">
+                <span className="field-label">Email (opsional, terenkripsi PQC)</span>
+                <input className="input" type="email" value={cEmail} onChange={(e) => setCEmail(e.target.value)} placeholder="nama@perusahaan.com" />
+              </label>
+              <label className="field">
+                <span className="field-label">No. HP / WhatsApp (opsional, PQC)</span>
+                <input className="input mono" value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="0812..." />
+              </label>
+            </div>
+            <label className="field">
+              <span className="field-label">Catatan</span>
+              <textarea className="textarea" rows={2} value={cNotes} onChange={(e) => setCNotes(e.target.value)} placeholder="Catatan coverage wilayah, produk, atau koordinasi..." />
+            </label>
+          </div>
+          <div className="dialog-footer">
+            <button type="button" className="btn" onClick={() => { setContactModalOpen(false); setEditingContact(null); }}>Batal</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>Simpan</button>
+          </div>
+        </form>
+      </ModalDialog>
 
       <ModalDialog
         open={modalOpen}

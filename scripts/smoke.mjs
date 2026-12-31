@@ -1221,6 +1221,73 @@ try {
   assert.equal(returnedAcc.availableQty, 5);
   pass('PoV Vault (PQC, PIC/Backup/Leader RBAC, audit secrecy) & Accessories stock auto-return verified');
 
+  // AI anti-hallucination guard check (strips fake PRJ-2026-999 / "null")
+  const { parseAiJsonResponse } = await import('../server/ai.mjs');
+  const guardFallback = { title: 'Fallback', summary: 'Empty', items: [{ id: 'f1', text: 'Real fallback', projectCode: null, priority: 'low', done: false }] };
+  const hallucinatedOut = JSON.stringify({
+    title: 'Fake',
+    summary: 'Hallucinated',
+    items: [
+      { text: 'Review PRJ-2026-999 sekarang', projectCode: 'PRJ-2026-999', priority: 'high' },
+      { text: 'Valid generic item', projectCode: 'null', priority: 'low' },
+      { text: 'Real PRJ-2026-001 item', projectCode: 'PRJ-2026-001', priority: 'medium' },
+    ],
+  });
+  const cleanedAi = parseAiJsonResponse(hallucinatedOut, guardFallback, new Set(['PRJ-2026-001']));
+  assert.equal(cleanedAi.items.some((i) => i.text.includes('PRJ-2026-999')), false, 'Hallucinated PRJ code must be dropped');
+  assert.equal(cleanedAi.items.find((i) => i.text === 'Valid generic item')?.projectCode, null, 'Literal "null" string must normalize to null');
+  assert.equal(cleanedAi.items.find((i) => i.text.includes('PRJ-2026-001'))?.projectCode, 'PRJ-2026-001');
+  pass('AI anti-hallucination projectCode whitelist & "null" guard verified');
+
+  // PM & Principal contacts CRUD, RBAC, PQC encryption & project linking + filter
+  const pmDenySe = await apiJson('/api/contacts', {
+    method: 'POST',
+    token: rinaToken,
+    body: { name: 'Unauthorized PM', roleType: 'pm' },
+  });
+  assert.equal(pmDenySe.status, 403, 'SE must not create PM/Principal contacts');
+
+  const pmCreate = await apiJson('/api/contacts', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'Andi PM Test', roleType: 'pm', company: 'Virtus', email: 'andi.pm@test.local', phone: '081233334444' },
+  });
+  assert.equal(pmCreate.status, 201);
+  const pmId = pmCreate.data.contact.id;
+
+  const princSe = await apiJson('/api/contacts', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'Kevin Principal SE', roleType: 'principal_se', company: 'ExtraHop', email: 'kevin@eh.test' },
+  });
+  assert.equal(princSe.status, 201);
+  const princSales = await apiJson('/api/contacts', {
+    method: 'POST',
+    token: leaderToken,
+    body: { name: 'Hendro Principal Sales', roleType: 'principal_sales', company: 'ExtraHop' },
+  });
+  assert.equal(princSales.status, 201);
+
+  const rawContactDb = new DatabaseSync(path.join(TMP_DATA, 'db.sqlite'), { readOnly: true });
+  const rawPmRow = rawContactDb.prepare('SELECT email, phone FROM stakeholder_contacts WHERE id = ?').get(pmId);
+  rawContactDb.close();
+  assert.ok(rawPmRow.email.startsWith('pqc1:'), 'contact email must be PQC encrypted');
+  assert.ok(rawPmRow.phone.startsWith('pqc1:'), 'contact phone must be PQC encrypted');
+
+  const linkPmRes = await apiJson(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    token: rinaToken,
+    body: { pmContactId: pmId, principalIds: [princSe.data.contact.id, princSales.data.contact.id] },
+  });
+  assert.equal(linkPmRes.status, 200);
+  assert.equal(linkPmRes.data.project.pmContact?.name, 'Andi PM Test');
+  assert.equal(linkPmRes.data.project.principals.length, 2);
+
+  const pmFilterRes = await apiJson(`/api/projects?pmId=${encodeURIComponent(pmId)}`, { token: rinaToken });
+  assert.equal(pmFilterRes.status, 200);
+  assert.equal(pmFilterRes.data.projects.length, 1);
+  pass('PM & Principal contacts (RBAC, PQC, multi-principal project link & PM filter) verified');
+
   process.stdout.write('\nALL SMOKE CHECKS PASSED.\n');
 } finally {
   await stopServer(serverProc);
